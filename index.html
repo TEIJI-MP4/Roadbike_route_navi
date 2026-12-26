@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=20">
+<link rel="stylesheet" href="css/styles.css?v=21">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v20</span>
+  <span class="version-badge" title="アプリのバージョン">v21</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -264,7 +264,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v20</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v21</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -299,6 +299,21 @@
       <button id="save-modal-confirm" class="btn primary big">保存する</button>
     </div>
     <p class="note">保存先はこの端末の中です。設定タブでログインして同期すると、パソコンとスマホでも同じ保存ルートを開けます。</p>
+  </div>
+</div>
+
+<div id="ride-name-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ride-name-modal-title">
+  <div class="modal-sheet">
+    <h2 id="ride-name-modal-title">ライドに名前を付けて保存</h2>
+    <p id="ride-name-modal-summary" class="note" style="white-space:pre-line"></p>
+    <label class="sync-field">ライド名
+      <input id="ride-name-input" type="text" maxlength="80" placeholder="例: 美濃加茂ライド" autocomplete="off">
+    </label>
+    <div class="toolbar">
+      <button id="ride-name-cancel" class="btn big">記録を続ける</button>
+      <button id="ride-name-confirm" class="btn primary big">名前を付けて保存</button>
+    </div>
+    <p class="note" id="ride-name-modal-note">名前は走行履歴の一覧・詳細に表示され、ログイン同期にも乗ります。あとから履歴の「名前を変更」でも直せます。</p>
   </div>
 </div>
 
@@ -346,6 +361,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=20"></script>
+<script type="module" src="js/app.js?v=21"></script>
 </body>
 </html>

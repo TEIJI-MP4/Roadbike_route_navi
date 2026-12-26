@@ -7,10 +7,10 @@ import {
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-} from "./core.js?v=20";
-import { db, newId, getSetting, setSetting } from "./db.js?v=20";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=20";
-import { createSyncManager } from "./sync.js?v=20";
+} from "./core.js?v=21";
+import { db, newId, getSetting, setSetting } from "./db.js?v=21";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=21";
+import { createSyncManager } from "./sync.js?v=21";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -803,13 +803,15 @@ function renderWaypoints() {
   const list = $("waypoint-list");
   list.innerHTML = state.waypoints.length
     ? state.waypoints.map((wp, i) => `
-      <li><div class="row">
-        <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
+      <li><div class="card-row">
+        <span class="card-main"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
           <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
-        <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
-        <button class="btn small-btn" data-focus-wp="${i}">地図</button>
-        <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
-        <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
+        <span class="card-actions">
+          <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
+          <button class="btn small-btn" data-focus-wp="${i}">地図</button>
+          <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
+          <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
+        </span>
       </div></li>`).join("")
     : `<li>まだ経由地がありません。地図をタップするか、場所を検索してください。</li>`;
   list.querySelectorAll("[data-delete-wp]").forEach((b) => b.addEventListener("click", () => {
@@ -1225,9 +1227,9 @@ async function doSearch() {
     const list = $("search-results");
     list.innerHTML = results.length
       ? results.map((r, i) => `
-        <li><div class="row">
-          <span class="grow"><strong>${esc(r.name)}</strong><span class="sub">${esc(r.displayName)}</span></span>
-          <button class="btn small-btn primary" data-add-result="${i}">経由地に追加</button>
+        <li><div class="card-row">
+          <span class="card-main"><strong>${esc(r.name)}</strong><span class="sub">${esc(r.displayName)}</span></span>
+          <span class="card-actions"><button class="btn small-btn primary" data-add-result="${i}">経由地に追加</button></span>
         </div></li>`).join("")
       : `<li>岐阜県・愛知県の中で見つかりませんでした。別の名前で試してください。</li>`;
     list.querySelectorAll("[data-add-result]").forEach((b) => b.addEventListener("click", async () => {
@@ -1539,11 +1541,10 @@ function renderPois() {
   }
   $("poi-list").innerHTML = visible.length
     ? visible.map((poi) => `
-      <li><div class="row">
-        <span class="poi-list-icon">${poiIconHtml(poi.kind)}</span>
-        <span class="grow"><strong>${esc(poi.name)}</strong>
+      <li><div class="card-row">
+        <span class="card-main"><span class="poi-list-icon">${poiIconHtml(poi.kind)}</span> <strong>${esc(poi.name)}</strong>
           <span class="sub">${esc(poiDetailText(poi))}</span></span>
-        <button class="btn small-btn" data-focus-poi="${poi.id}">地図</button>
+        <span class="card-actions"><button class="btn small-btn" data-focus-poi="${poi.id}">地図</button></span>
       </div></li>`).join("")
     : `<li>表示できる施設がありませんでした。地図を動かして「トイレ」や「コンビニ」を押し直すか、範囲を変えて再検索してください（OpenStreetMap未登録の場合もあります）。</li>`;
   $("poi-list").querySelectorAll("[data-focus-poi]").forEach((b) => b.addEventListener("click", () => {
@@ -1568,14 +1569,16 @@ function renderChecks() {
   }
   $("check-list").innerHTML = state.checks.length
     ? state.checks.map((check) => `
-      <li><div class="row">
-        <span class="grow"><strong>${STATUS_LABEL[check.status]}</strong>
+      <li><div class="card-row">
+        <span class="card-main"><strong>${STATUS_LABEL[check.status]}</strong>
           <span class="sub">${check.lat.toFixed(5)}, ${check.lon.toFixed(5)}</span></span>
-        <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(check)}">ストリートビューで確認</a>
-        <button class="btn small-btn" data-focus-check="${check.id}">地図</button>
-        <button class="btn small-btn danger" data-delete-check="${check.id}">削除</button>
+        <span class="card-actions">
+          <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(check)}">ストリートビューで確認</a>
+          <button class="btn small-btn" data-focus-check="${check.id}">地図</button>
+          <button class="btn small-btn danger" data-delete-check="${check.id}">削除</button>
+        </span>
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="check-edit-row">
         <select class="status-select" data-check-status="${check.id}" aria-label="歩道通行可否">
           <option value="unknown" ${check.status === "unknown" ? "selected" : ""}>未確認</option>
           <option value="ok" ${check.status === "ok" ? "selected" : ""}>通行可（標識あり等）</option>
@@ -1618,13 +1621,15 @@ async function renderSavedRoutes() {
   const routes = visibleSyncRecords(await db.all("routes")).sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
   $("saved-routes").innerHTML = routes.length
     ? routes.map((r) => `
-      <li><div class="row">
-        <span class="grow"><strong>${esc(r.name)}</strong>
+      <li><div class="card-row">
+        <span class="card-main"><strong>${esc(r.name)}</strong>
           <span class="sub">${formatDistance(r.distanceM || 0)}${routeGainText(r)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・保存日 ${(r.savedAt || "").slice(0, 10)}</span></span>
-        <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
-        <button class="btn small-btn" data-share-route="${r.id}">リンクをコピー</button>
-        <button class="btn small-btn" data-gpx-route="${r.id}">GPX</button>
-        <button class="btn small-btn danger" data-delete-route="${r.id}">削除</button>
+        <span class="card-actions">
+          <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
+          <button class="btn small-btn" data-share-route="${r.id}">リンクをコピー</button>
+          <button class="btn small-btn" data-gpx-route="${r.id}">GPX</button>
+          <button class="btn small-btn danger" data-delete-route="${r.id}">削除</button>
+        </span>
       </div></li>`).join("")
     : `<li>保存したルートはまだありません。</li>`;
 
@@ -2141,6 +2146,9 @@ function startRecording(mode) {
     if (nav.manualPaused || nav.autoPause.state === "paused") nav.stoppedMs += delta;
     else nav.movingMs += delta;
     updateNavDisplay();
+    if (rideNameModalMode === "finish" && !$("ride-name-modal").classList.contains("hidden")) {
+      $("ride-name-modal-summary").textContent = finishRideSummary();
+    }
   }, 500);
   requestWakeLock();
   updateNavDisplay();
@@ -2170,18 +2178,76 @@ $("nav-pause").addEventListener("click", () => {
   updateNavDisplay();
 });
 
-$("nav-finish").addEventListener("click", async () => {
+// Ride naming: the same bottom sheet names a ride when recording ends
+// and renames an existing history entry later. The name is stored in both
+// `name` and the legacy `routeName` field so older copies / GPX export /
+// Firebase sync all see the same title.
+let rideNameModalMode = "finish"; // "finish" | "rename"
+let renameRideId = null;
+let currentRideDetailId = null;
+
+function rideDateLabel(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? ""
+    : date.toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+}
+function suggestedRideName(mode, startedAt) {
+  const date = rideDateLabel(startedAt);
+  if (mode === "free") return `${date} フリーライド`.trim();
+  const routeName = $("route-name").value.trim() || state.routeName || "ルートナビ";
+  return `${date} ${routeName}`.trim();
+}
+function suggestedNameForRide(ride) {
+  const date = rideDateLabel(ride.startedAt);
+  const fallback = rideTypeOf(ride) === "free" ? "フリーライド" : "ルートナビ";
+  return `${date} ${fallback}`.trim();
+}
+function openRideNameModal({ mode, title, summary, name, cancelLabel, confirmLabel, note }) {
+  rideNameModalMode = mode;
+  $("ride-name-modal-title").textContent = title;
+  $("ride-name-modal-summary").textContent = summary;
+  $("ride-name-input").value = name;
+  $("ride-name-cancel").textContent = cancelLabel;
+  $("ride-name-confirm").textContent = confirmLabel;
+  $("ride-name-confirm").disabled = false;
+  $("ride-name-modal-note").textContent = note;
+  $("ride-name-modal").classList.remove("hidden");
+  setTimeout(() => {
+    const input = $("ride-name-input");
+    input.focus();
+    input.select();
+  }, 60);
+}
+function closeRideNameModal() {
+  $("ride-name-modal").classList.add("hidden");
+  renameRideId = null;
+}
+function finishRideSummary() {
+  return [
+    nav.mode === "free" ? "フリーライド記録を終了して履歴に保存します。" : "ナビを終了して履歴に保存します。",
+    `距離 ${formatDistance(nav.distanceM)}`,
+    `走行時間 ${formatDuration(nav.movingMs)} / 経過時間 ${formatDuration(navElapsedMs())}`,
+    `平均 ${averageSpeedKmh(nav.distanceM, nav.movingMs).toFixed(1)} km/h / 最高 ${nav.maxSpeedKmh.toFixed(1)} km/h`,
+    "「記録を続ける」を押すと、名前を付けずに記録へ戻ります。",
+  ].join("\n");
+}
+function openFinishRideModal() {
+  if (!nav.running || !$("ride-name-modal").classList.contains("hidden")) return;
+  const summary = finishRideSummary();
+  openRideNameModal({
+    mode: "finish",
+    title: "ライドに名前を付けて保存",
+    summary,
+    name: suggestedRideName(nav.mode, nav.startedAt),
+    cancelLabel: "記録を続ける",
+    confirmLabel: "名前を付けて保存",
+    note: "名前は走行履歴の一覧・詳細に表示され、ログイン同期にも乗ります。あとから履歴の「名前を変更」でも直せます。",
+  });
+}
+async function finishRecording(rideName) {
   if (!nav.running) return;
   const elapsedMs = navElapsedMs();
-  const summary = [
-    nav.mode === "free" ? "フリーライド記録を終了して履歴に保存しますか？" : "ナビを終了して履歴に保存しますか？",
-    `距離 ${formatDistance(nav.distanceM)}`,
-    `走行時間 ${formatDuration(nav.movingMs)} / 経過時間 ${formatDuration(elapsedMs)}`,
-    `平均 ${averageSpeedKmh(nav.distanceM, nav.movingMs).toFixed(1)} km/h / 最高 ${nav.maxSpeedKmh.toFixed(1)} km/h`,
-    "キャンセルすると記録を続けます。",
-  ].join("\n");
-  if (!window.confirm(summary)) return;
-
   const mode = nav.mode;
   const startedAt = nav.startedAt;
   const movingMs = nav.movingMs;
@@ -2192,12 +2258,14 @@ $("nav-finish").addEventListener("click", async () => {
   await stopRecording();
 
   const { gain, loss } = elevationGainLoss(track.map((p) => p.ele), 5);
+  const name = rideName.trim() || suggestedRideName(mode, startedAt);
   const ride = {
     id: newId("ride"),
     rideType: mode, // "free" | "route" (synced with the rest of the ride)
     startedAt: new Date(startedAt).toISOString(),
     finishedAt: new Date().toISOString(),
-    routeName: mode === "free" ? "フリーライド" : ($("route-name").value.trim() || state.routeName || "ルートナビ"),
+    name,
+    routeName: name,
     distanceM: Math.round(distanceM),
     movingMs: Math.round(movingMs),
     elapsedMs: Math.round(elapsedMs),
@@ -2216,10 +2284,70 @@ $("nav-finish").addEventListener("click", async () => {
   } else {
     await db.put("rides", ride);
     syncManager.markDirty();
-    toast(`保存しました: ${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h・最高${ride.maxSpeedKmh}km/h`);
+    toast(`「${name}」を保存しました: ${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h・最高${ride.maxSpeedKmh}km/h`);
     activateTab("history");
   }
   updateNavDisplay();
+}
+async function openRenameRideModal(rideId) {
+  const ride = await db.get("rides", rideId);
+  if (!ride || ride.deleted) { toast("この走行履歴は見つかりませんでした"); return; }
+  renameRideId = ride.id;
+  openRideNameModal({
+    mode: "rename",
+    title: "ライドの名前を変更",
+    summary: `${new Date(ride.startedAt).toLocaleString("ja-JP")}・${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h・最高${ride.maxSpeedKmh}km/h`,
+    name: rideTitle(ride),
+    cancelLabel: "キャンセル",
+    confirmLabel: "名前を変更",
+    note: "変更した名前は走行履歴の一覧・詳細に表示され、ログイン同期で他の端末にも反映されます。",
+  });
+}
+async function renameRide(rideId, rideName) {
+  const ride = await db.get("rides", rideId);
+  if (!ride || ride.deleted) { toast("この走行履歴は見つかりませんでした"); return false; }
+  const name = rideName.trim() || suggestedNameForRide(ride);
+  ride.name = name;
+  ride.routeName = name;
+  // Advancing updatedAt puts the rename into the normal sync merge, so
+  // it wins over older copies on other devices.
+  Object.assign(ride, touchSyncRecord(ride));
+  await db.put("rides", ride);
+  syncManager.markDirty();
+  await renderHistory();
+  if (currentRideDetailId === ride.id) renderRideDetail(ride, { scroll: false });
+  toast(`名前を「${name}」に変更しました`);
+  return true;
+}
+
+$("nav-finish").addEventListener("click", openFinishRideModal);
+$("ride-name-cancel").addEventListener("click", closeRideNameModal);
+$("ride-name-modal").addEventListener("click", (e) => {
+  if (e.target === e.currentTarget) closeRideNameModal();
+});
+$("ride-name-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("ride-name-confirm").click();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("ride-name-modal").classList.contains("hidden")) closeRideNameModal();
+});
+$("ride-name-confirm").addEventListener("click", async () => {
+  const button = $("ride-name-confirm");
+  if (button.disabled) return;
+  button.disabled = true;
+  const name = $("ride-name-input").value;
+  try {
+    if (rideNameModalMode === "rename") {
+      const rideId = renameRideId;
+      closeRideNameModal();
+      if (rideId) await renameRide(rideId, name);
+    } else {
+      closeRideNameModal();
+      await finishRecording(name);
+    }
+  } finally {
+    button.disabled = false;
+  }
 });
 
 // ---------------- History ----------------
@@ -2230,7 +2358,7 @@ function rideTypeOf(ride) {
   return ride.plannedDistanceM > 0 ? "route" : "free";
 }
 function rideTitle(ride) {
-  return ride.routeName || (rideTypeOf(ride) === "free" ? "フリーライド" : "ルートナビ");
+  return ride.name || ride.routeName || (rideTypeOf(ride) === "free" ? "フリーライド" : "ルートナビ");
 }
 function rideTypeBadge(ride) {
   return rideTypeOf(ride) === "free"
@@ -2239,7 +2367,8 @@ function rideTypeBadge(ride) {
 }
 function downloadRideGpx(ride) {
   const name = rideTitle(ride);
-  download(`ride-${ride.startedAt.slice(0, 10)}.gpx`,
+  const fileName = name.replace(/[\\/:*?"<>|]/g, "-").slice(0, 60) || "ride";
+  download(`${fileName}-${ride.startedAt.slice(0, 10)}.gpx`,
     toGpx({ name, points: ride.track || [], track: true }), "application/gpx+xml");
 }
 
@@ -2255,18 +2384,24 @@ async function renderHistory() {
 
   $("ride-list").innerHTML = rides.length
     ? rides.map((r) => `
-      <li><div class="row">
-        <span class="grow">${rideTypeBadge(r)}<strong>${esc(rideTitle(r))}</strong>
+      <li><div class="card-row">
+        <span class="card-main">${rideTypeBadge(r)}<strong>${esc(rideTitle(r))}</strong>
           <span class="sub">${new Date(r.startedAt).toLocaleString("ja-JP")}・${formatDistance(r.distanceM)}・走行${formatDuration(r.movingMs)}・平均${r.avgSpeedKmh}km/h・最高${r.maxSpeedKmh}km/h・獲得${r.gainM}m</span></span>
-        <button class="btn small-btn" data-ride-detail="${r.id}">詳細</button>
-        <button class="btn small-btn" data-ride-gpx="${r.id}">GPX</button>
-        <button class="btn small-btn danger" data-ride-delete="${r.id}">削除</button>
+        <span class="card-actions">
+          <button class="btn small-btn" data-ride-detail="${r.id}">詳細</button>
+          <button class="btn small-btn" data-ride-rename="${r.id}">名前を変更</button>
+          <button class="btn small-btn" data-ride-gpx="${r.id}">GPX</button>
+          <button class="btn small-btn danger" data-ride-delete="${r.id}">削除</button>
+        </span>
       </div></li>`).join("")
     : `<li>走行履歴はまだありません。ルートなしの「記録開始（フリーライド）」やルートナビで走って「終了して保存」すると、軌跡・距離・最高速度などがここに残ります。</li>`;
 
   $("ride-list").querySelectorAll("[data-ride-detail]").forEach((b) => b.addEventListener("click", async () => {
     const ride = await db.get("rides", b.dataset.rideDetail);
     if (ride) renderRideDetail(ride);
+  }));
+  $("ride-list").querySelectorAll("[data-ride-rename]").forEach((b) => b.addEventListener("click", () => {
+    void openRenameRideModal(b.dataset.rideRename);
   }));
   $("ride-list").querySelectorAll("[data-ride-gpx]").forEach((b) => b.addEventListener("click", async () => {
     const ride = await db.get("rides", b.dataset.rideGpx);
@@ -2275,12 +2410,14 @@ async function renderHistory() {
   $("ride-list").querySelectorAll("[data-ride-delete]").forEach((b) => b.addEventListener("click", async () => {
     await db.put("rides", makeSyncTombstone(b.dataset.rideDelete));
     syncManager.markDirty();
+    currentRideDetailId = null;
     $("ride-detail").classList.add("hidden");
     renderHistory();
   }));
 }
 
-function renderRideDetail(ride) {
+function renderRideDetail(ride, { scroll = true } = {}) {
+  currentRideDetailId = ride.id;
   const box = $("ride-detail");
   box.classList.remove("hidden");
   box.innerHTML = `
@@ -2301,8 +2438,9 @@ function renderRideDetail(ride) {
     <canvas id="ride-speed-chart" class="chart" height="100"></canvas>
     <p class="note">標高（m、GPS取得分）</p>
     <canvas id="ride-ele-chart" class="chart" height="100"></canvas>
-    <div class="search-row" style="margin-top:10px">
+    <div class="search-row ride-detail-actions" style="margin-top:10px">
       <input id="ride-memo" type="text" placeholder="メモ" value="${esc(ride.memo || "")}">
+      <button id="ride-rename" class="btn">名前を変更</button>
       <button id="ride-memo-save" class="btn primary">メモ保存</button>
       <button id="ride-detail-gpx" class="btn">GPX書き出し</button>
     </div>
@@ -2322,8 +2460,9 @@ function renderRideDetail(ride) {
     syncManager.markDirty();
     toast("メモを保存しました");
   });
+  $("ride-rename").addEventListener("click", () => { void openRenameRideModal(ride.id); });
   $("ride-detail-gpx").addEventListener("click", () => downloadRideGpx(ride));
-  box.scrollIntoView({ behavior: "smooth" });
+  if (scroll) box.scrollIntoView({ behavior: "smooth" });
 }
 
 function drawSeriesChart(canvas, values, color) {
