@@ -14,7 +14,7 @@
 //   send "Access-Control-Allow-Origin: *".
 
 import { cacheGet, cacheSet } from "./db.js";
-import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute } from "./core.js";
+import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute, pointInPolygon } from "./core.js";
 
 export const netStats = { requests: 0, bytes: 0, cacheHits: 0 };
 
@@ -159,27 +159,28 @@ export async function routeWaypoints(points) {
   return { ...result, fromCache: false };
 }
 
-// ---- Convenience stores / toilets along the route (Overpass) ----
-// Samples the route every ~4km and searches 700m around each sample, so a
-// long route does not become one huge bounding-box query.
-export async function fetchPois(routePoints, { radiusM = 600 } = {}) {
-  const routeKm = pathDistance(routePoints) / 1000;
-  const sampleCount = Math.max(2, Math.min(21, Math.ceil(routeKm / 3) + 1));
-  const samples = sampleAlongPath(routePoints, sampleCount);
-  const key = `poi:${simpleHash(routePoints.map((p) => coordKey(p, 4)).join("|"))}:${radiusM}`;
-  const cached = await cacheGet(key);
-  if (cached) { netStats.cacheHits += 1; return { pois: cached, fromCache: true }; }
+// ---- Convenience stores / toilets (Overpass) ----
+// Two entry points share one parser:
+// - fetchPois(routePoints): along a calculated route (~600m).
+// - fetchPoisInBounds(bounds, kinds): whatever the map currently shows,
+//   so the トイレ / コンビニ chips work before any route exists. The
+//   caller clamps an over-wide view to a radius around the centre.
+// Toilets are gathered broadly: dedicated public toilets
+// (amenity=toilets / building=toilets, e.g. park toilets) plus facilities
+// tagged toilets=yes (convenience stores, cafes, ...). For the bounds
+// search we also fetch named parks/gardens with geometry so an unnamed
+// toilet can be labelled with the park it sits in.
+const POI_CLAUSES = {
+  convenience: (area) => [`nwr["shop"="convenience"]${area};`],
+  toilets: (area) => [
+    `nwr["amenity"="toilets"]${area};`,
+    `nwr["building"="toilets"]${area};`,
+    `nwr["toilets"="yes"]${area};`,
+  ],
+};
 
-  const around = samples.map((s) => `(around:${radiusM},${s.lat.toFixed(5)},${s.lon.toFixed(5)})`).join("");
-  const clauses = [];
-  for (const s of samples) {
-    const a = `(around:${radiusM},${s.lat.toFixed(5)},${s.lon.toFixed(5)})`;
-    clauses.push(`node["shop"="convenience"]${a};way["shop"="convenience"]${a};`);
-    clauses.push(`node["amenity"="toilets"]${a};way["amenity"="toilets"]${a};`);
-  }
-  void around;
-  const query = `[out:json][timeout:30];(${clauses.join("")});out center tags 200;`;
-  const data = await fetchJson("https://overpass-api.de/api/interpreter", {
+async function overpassQuery(query) {
+  return fetchJson("https://overpass-api.de/api/interpreter", {
     service: "overpass",
     minGapMs: 1500,
     timeoutMs: 40000,
@@ -189,27 +190,134 @@ export async function fetchPois(routePoints, { radiusM = 600 } = {}) {
       body: `data=${encodeURIComponent(query)}`,
     },
   });
+}
+
+function elementPoint(el) {
+  if (typeof el.lat === "number" && typeof el.lon === "number") return { lat: el.lat, lon: el.lon };
+  const rings = [];
+  if (Array.isArray(el.geometry) && el.geometry.length) rings.push(el.geometry);
+  for (const m of el.members || []) {
+    if (Array.isArray(m.geometry) && m.geometry.length) rings.push(m.geometry);
+  }
+  for (const ring of rings) {
+    const pts = ring.filter((g) => typeof g.lat === "number" && typeof g.lon === "number");
+    if (pts.length) {
+      return {
+        lat: pts.reduce((a, g) => a + g.lat, 0) / pts.length,
+        lon: pts.reduce((a, g) => a + g.lon, 0) / pts.length,
+      };
+    }
+  }
+  if (typeof el.center?.lat === "number") return { lat: el.center.lat, lon: el.center.lon };
+  return null;
+}
+
+function parkPolygons(elements) {
+  const parks = [];
+  for (const el of elements || []) {
+    const tags = el.tags || {};
+    if (!["park", "garden"].includes(tags.leisure) || !tags.name) continue;
+    const rings = [];
+    if (Array.isArray(el.geometry) && el.geometry.length >= 3) rings.push(el.geometry);
+    for (const m of el.members || []) {
+      if ((m.role === "outer" || !m.role) && Array.isArray(m.geometry) && m.geometry.length >= 3) {
+        rings.push(m.geometry);
+      }
+    }
+    if (rings.length) parks.push({ name: tags.name, rings });
+  }
+  return parks;
+}
+
+function parsePois(elements, kinds, parks = []) {
   const seen = new Set();
   const pois = [];
-  for (const el of data.elements || []) {
-    const lat = el.lat ?? el.center?.lat;
-    const lon = el.lon ?? el.center?.lon;
-    if (typeof lat !== "number" || typeof lon !== "number") continue;
+  for (const el of elements || []) {
+    const tags = el.tags || {};
+    if (["park", "garden"].includes(tags.leisure)) continue; // context only
+    const point = elementPoint(el);
+    if (!point) continue;
+    const isConvenience = tags.shop === "convenience";
+    const isToiletPlace = tags.amenity === "toilets" || tags.building === "toilets";
+    const hasToilet = isToiletPlace || tags.toilets === "yes";
+    let kind = null;
+    if (isConvenience && kinds.includes("convenience")) kind = "convenience";
+    else if (hasToilet && kinds.includes("toilets")) kind = "toilets";
+    else if (isConvenience) kind = "convenience";
+    else if (hasToilet) kind = "toilets";
+    if (!kind) continue;
     const id = `${el.type}/${el.id}`;
-    if (seen.has(id)) continue;
+    const dedupeKey = `${kind}:${point.lat.toFixed(4)},${point.lon.toFixed(4)}:${tags.name || ""}`;
+    if (seen.has(id) || seen.has(dedupeKey)) continue;
     seen.add(id);
-    const kind = el.tags?.shop === "convenience" ? "convenience" : "toilets";
-    const near = nearestOnPath({ lat, lon }, routePoints);
-    if (near.distance > radiusM + 150) continue;
+    seen.add(dedupeKey);
+    const park = parks.find((pk) => pk.rings.some((ring) => pointInPolygon(point, ring)));
     pois.push({
-      id, kind, lat, lon,
-      name: el.tags?.name || el.tags?.brand || (kind === "convenience" ? "コンビニ" : "トイレ"),
-      openingHours: el.tags?.opening_hours || "",
-      alongM: Math.round(near.progress),
-      fromRouteM: Math.round(near.distance),
+      id, kind, lat: point.lat, lon: point.lon,
+      name: tags.name || tags.brand ||
+        (kind === "convenience" ? "コンビニ" : isToiletPlace ? "公衆トイレ" : "トイレのある施設"),
+      contextName: park?.name || "",
+      hasToilet,
+      openingHours: tags.opening_hours || "",
+      wheelchair: tags.wheelchair || "",
+      fee: tags.fee || "",
+      access: tags.access || "",
     });
   }
+  return pois;
+}
+
+// Along a calculated route: sample every ~3km and search radiusM around
+// each sample, so a long route does not become one huge bounding box.
+export async function fetchPois(routePoints, { radiusM = 600 } = {}) {
+  const routeKm = pathDistance(routePoints) / 1000;
+  const sampleCount = Math.max(2, Math.min(21, Math.ceil(routeKm / 3) + 1));
+  const samples = sampleAlongPath(routePoints, sampleCount);
+  const key = `poi2:${simpleHash(routePoints.map((p) => coordKey(p, 4)).join("|"))}:${radiusM}`;
+  const cached = await cacheGet(key);
+  if (cached) { netStats.cacheHits += 1; return { pois: cached, fromCache: true }; }
+
+  const clauses = [];
+  for (const s of samples) {
+    const a = `(around:${radiusM},${s.lat.toFixed(5)},${s.lon.toFixed(5)})`;
+    clauses.push(...POI_CLAUSES.convenience(a), ...POI_CLAUSES.toilets(a));
+  }
+  const query = `[out:json][timeout:30];(${clauses.join("")});out geom 300;`;
+  const data = await overpassQuery(query);
+  const pois = [];
+  for (const poi of parsePois(data.elements, ["convenience", "toilets"])) {
+    const near = nearestOnPath(poi, routePoints);
+    if (near.distance > radiusM + 150) continue;
+    pois.push({ ...poi, alongM: Math.round(near.progress), fromRouteM: Math.round(near.distance) });
+  }
   pois.sort((a, b) => a.alongM - b.alongM || a.fromRouteM - b.fromRouteM);
+  await cacheSet(key, pois, 7 * DAY);
+  return { pois, fromCache: false };
+}
+
+// In the visible map bounds (already clamped by the caller when the view
+// is very wide). kinds is a subset of ["convenience", "toilets"].
+export async function fetchPoisInBounds(bounds, kinds) {
+  const bbox = [bounds.south, bounds.west, bounds.north, bounds.east]
+    .map((v) => v.toFixed(5)).join(",");
+  const key = `poib1:${kinds.slice().sort().join("+")}:` +
+    [bounds.south, bounds.west, bounds.north, bounds.east].map((v) => v.toFixed(3)).join(",");
+  const cached = await cacheGet(key);
+  if (cached) { netStats.cacheHits += 1; return { pois: cached, fromCache: true }; }
+
+  const area = `(${bbox})`;
+  const clauses = kinds.flatMap((k) => POI_CLAUSES[k](area));
+  let query = `[out:json][timeout:30];(${clauses.join("")});out geom 300;`;
+  if (kinds.includes("toilets")) {
+    // Named parks/gardens, to label park toilets (「鶴舞公園」など).
+    query += `(way["leisure"~"^(park|garden)$"]["name"]${area};` +
+      `relation["leisure"~"^(park|garden)$"]["name"]${area};);out geom 80;`;
+  }
+  const data = await overpassQuery(query);
+  const center = { lat: (bounds.south + bounds.north) / 2, lon: (bounds.west + bounds.east) / 2 };
+  const pois = parsePois(data.elements, kinds, parkPolygons(data.elements))
+    .map((poi) => ({ ...poi, centerDistM: Math.round(haversine(center, poi)) }))
+    .sort((a, b) => a.centerDistM - b.centerDistM);
   await cacheSet(key, pois, 7 * DAY);
   return { pois, fromCache: false };
 }

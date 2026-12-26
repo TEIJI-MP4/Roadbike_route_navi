@@ -478,3 +478,30 @@ h1, h2, .tab, .btn, .map-chip { font-weight: 600; }
   content: ""; position: absolute; inset: 1.6px; z-index: -1; background: #1e63b6;
   clip-path: polygon(20% 0, 80% 0, 100% 50%, 80% 100%, 20% 100%, 0 50%);
 }
+
+/* ---- v9: single-colour line icons, no emoji ---- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.btn svg { flex: none; }
+.map-chip { color: #3c4043; }
+.map-chip.active { color: var(--sky-ink); }
+.search-pin { color: var(--sky-dark); }
+.map-fab { color: #3c4043; }
+.poi-icon {
+  background: #fff; color: #3c4043;
+  border: 1.5px solid #b0bec5; box-shadow: 0 1px 5px rgba(0,0,0,.3);
+}
+.poi-icon.toilets { background: #fff; color: #0277bd; border-color: #81d4fa; }
+.check-icon {
+  background: #fff; color: #5f6368;
+  border: 1.5px solid #b0bec5; box-shadow: 0 1px 5px rgba(0,0,0,.3);
+}
+.check-icon.ok { background: #fff; color: #188038; border-color: #81c995; }
+.check-icon.ng { background: #fff; color: #d93025; border-color: #f2b8b5; }
+.gpin svg path { fill: #fff; stroke: #5f6368; stroke-width: 1.6; }
+.gpin.start svg path { fill: #fff; stroke: var(--sky-dark); }
+.gpin.goal svg path { fill: #fff; stroke: #202124; }
+.gpin span { color: #5f6368; }
+.gpin.start span { color: var(--sky-ink); }
+.gpin.goal span { color: #202124; }
+.turn-arrow { color: #fff; }
+.off-route svg { vertical-align: -3px; }

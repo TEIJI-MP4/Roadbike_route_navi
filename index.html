@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=8">
+<link rel="stylesheet" href="css/styles.css?v=9">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v8</span>
+  <span class="version-badge" title="アプリのバージョン">v9</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -27,31 +27,28 @@
   <div id="map" aria-label="地図"></div>
   <div class="map-search-overlay">
     <div class="search-bar map-search-bar">
-      <span class="search-pin" aria-hidden="true"><svg viewBox="0 0 24 32" width="16" height="21"><path fill="#29b6e8" d="M12 0C5.9 0 1 4.9 1 11c0 7.6 9.4 19.4 9.8 19.9a1.6 1.6 0 0 0 2.4 0C13.6 30.4 23 18.6 23 11 23 4.9 18.1 0 12 0z"/><circle cx="12" cy="11" r="4.2" fill="#fff"/></svg></span>
+      <span class="search-pin" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.4"/></svg></span>
       <input id="search-input" type="search" placeholder="ここで検索（例: 岐阜駅、名古屋城）" autocomplete="off">
       <button id="search-btn" class="btn primary">検索</button>
     </div>
     <ul id="search-results" class="list search-results-overlay"></ul>
     <div class="map-chips" aria-label="地図のカテゴリ">
-      <button class="map-chip active" data-chip="waypoint"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#e53935" d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>経由地</button>
-      <button class="map-chip" data-chip="convenience"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#f29900" d="M4 4h16l-1.2 5.2a3.4 3.4 0 0 1-3.3 2.6c-.9 0-1.7-.4-2.3-1a3.4 3.4 0 0 1-2.4 1 3.4 3.4 0 0 1-2.3-1 3.4 3.4 0 0 1-2.3 1A3.4 3.4 0 0 1 2.8 9.2L4 4zm1 9.6V20h14v-6.4c-.5.2-1 .3-1.5.3-1.6 0-3-.8-3.9-2a5 5 0 0 1-5.2 0 5 5 0 0 1-3.4 1.7zM9 18v-4h6v4H9z"/></svg>コンビニ</button>
-      <button class="map-chip" data-chip="toilets"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#039be5" d="M8 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm8 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM6.5 8h3l.6 5H8.9l.7 8H7.4l-.7-6.2L6 21H3.8l.9-8H3.4l.7-5h2.4zm7.2 0h4.6l2.2 7h-2.1l-.5-1.8h-3.8l-.5 1.8h-2.1l2.2-7zm2.3 1.8-1.2 3.4h2.4L16 9.8z"/></svg>トイレ</button>
-      <button class="map-chip" data-chip="check"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#43a047" d="M13.5 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9.8 21l1.9-4.6-1.6-1.5-.4-3.1-2.2 1.6-1.9 2.8-1.7-1 2-3.2L9.4 9.4l.8-2.6c.2-.6.8-1 1.5-.9l3 .5 2.6 2.2 2.9.7-.4 1.9-3.3-.8-2-1.7-.3 3.4 2 2.1 1.4 4.6-2 .6-1.2-3.9-1.5-1.5-1.7 4.1L9.8 21z"/></svg>歩道チェック</button>
+      <button class="map-chip active" data-chip="waypoint"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.4"/></svg>経由地</button>
+      <button class="map-chip" data-chip="convenience"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 5.2 4h13.6L20 10.5"/><path d="M4 10.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0"/><path d="M5.5 13.5V20h13v-6.5"/><path d="M9.5 20v-4h5v4"/></svg>コンビニ</button>
+      <button class="map-chip" data-chip="toilets"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="4.5" r="1.8"/><path d="M7 8v5M4.8 10.5h4.4M7 13l-1.6 7M7 13l1.6 7"/><circle cx="16.5" cy="4.5" r="1.8"/><path d="M14.8 20l.8-5.5h1.8l.8 5.5M14.6 14.5 16.5 8l1.9 6.5M13.9 11h5.2"/></svg>トイレ</button>
+      <button class="map-chip" data-chip="check"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13" cy="4.2" r="1.8"/><path d="M12.5 7.5 10 11l2 2.5.8 4.5M12 13.5 9.5 17l-2 3.5M10 11l-2.8 1.8M12.5 7.5l2.3 2 2.7.8"/></svg>歩道チェック</button>
     </div>
   </div>
   <div id="next-turn" class="next-turn hidden">
-    <span id="turn-arrow" class="turn-arrow">⬆</span>
+    <span id="turn-arrow" class="turn-arrow"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/></svg></span>
     <span class="turn-main"><span id="turn-distance"></span><span id="turn-text">直進</span></span>
   </div>
   <div class="map-fabs">
-    <button id="layer-btn" class="map-fab" aria-label="地図スタイルを切り替え" title="地図スタイルを切り替え">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#546e7a" d="m12 3 10 5-10 5L2 8l10-5zm-8.2 8.2L2 12.1l10 5 10-5-1.8-.9L12 15.3l-8.2-4.1zm0 4L2 16.1l10 5 10-5-1.8-.9L12 19.3l-8.2-4.1z"/></svg>
+    <button id="layer-btn" class="map-fab" aria-label="地図スタイルを切り替え" title="地図スタイルを切り替え"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.5 9 4.5-9 4.5-9-4.5 9-4.5z"/><path d="m3.8 12.3 8.2 4.1 8.2-4.1"/><path d="m3.8 16.3 8.2 4.1 8.2-4.1"/></svg>
     </button>
-    <button id="locate-btn" class="map-fab" aria-label="現在地へ移動" title="現在地へ移動">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#5f6368" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0-6 1.2 3.2A7 7 0 0 1 18.8 11L22 12l-3.2 1.2A7 7 0 0 1 13.2 18.8L12 22l-1.2-3.2A7 7 0 0 1 5.2 13L2 12l3.2-1.2A7 7 0 0 1 10.8 5.2L12 2z"/></svg>
+    <button id="locate-btn" class="map-fab" aria-label="現在地へ移動" title="現在地へ移動"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
     </button>
-    <button id="map-fullscreen-btn" class="map-fab" aria-label="地図を全画面表示" title="地図を全画面表示">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#5f6368" d="M4 9V4h5L7.5 5.5 10 8 8 10 5.5 7.5 4 9zm11-5h5v5l-1.5-1.5L16 10l-2-2 2.5-2.5L15 4zM8 14l2 2-2.5 2.5L9 20H4v-5l1.5 1.5L8 14zm8 0 2.5 2.5L20 15v5h-5l1.5-1.5L14 16l2-2z"/></svg>
+    <button id="map-fullscreen-btn" class="map-fab" aria-label="地図を全画面表示" title="地図を全画面表示"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
   </div>
   <div id="map-status" class="map-status hidden" role="status"></div>
@@ -59,10 +56,10 @@
     <div class="fs-row">
       <button class="btn toggle active" data-mode-btn="waypoint">経由地</button>
       <button class="btn toggle" data-mode-btn="check">歩道チェック</button>
-      <button id="fs-exit" class="btn">✕ 全画面を終了</button>
+      <button id="fs-exit" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>全画面を終了</button>
     </div>
     <div class="fs-row">
-      <button id="fs-undo" class="btn">↩ 戻す</button>
+      <button id="fs-undo" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 5.5 4.5 9.5l4 4"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/></svg>戻す</button>
       <button id="fs-calc" class="btn primary">ルート計算</button>
       <span id="fs-hint" class="fs-hint">道の近くをタップ</span>
     </div>
@@ -84,7 +81,7 @@
       <button id="mode-waypoint" class="btn toggle active">経由地</button>
       <button id="mode-check" class="btn toggle">歩道チェック</button>
       <button id="add-current" class="btn">現在地を追加</button>
-      <button id="undo-btn" class="btn">↩ 戻す</button>
+      <button id="undo-btn" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 5.5 4.5 9.5l4 4"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/></svg>戻す</button>
       <button id="fullscreen-btn" class="btn">地図を全画面</button>
     </div>
     <div class="toolbar">
@@ -105,8 +102,8 @@
       <button id="calc-btn" class="btn primary big">ルート計算</button>
     </div>
     <div class="toolbar">
-      <button id="reverse-btn" class="btn">⇄ 逆向き</button>
-      <button id="loop-btn" class="btn">↺ 周回にする</button>
+      <button id="reverse-btn" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h13M13.5 3.5 17 7l-3.5 3.5"/><path d="M20 17H7M10.5 13.5 7 17l3.5 3.5"/></svg>逆向き</button>
+      <button id="loop-btn" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3"/><path d="M4.3 12.5v5h5"/></svg>周回にする</button>
       <button id="clear-btn" class="btn danger">全消去</button>
     </div>
 
@@ -129,13 +126,13 @@
     <ol id="waypoint-list" class="list numbered"></ol>
 
     <div id="poi-section" class="hidden">
-      <h2>ルート沿い（約600m以内）</h2>
+      <h2 id="poi-heading">コンビニ・トイレ</h2>
       <div class="toolbar">
         <label><input type="checkbox" id="show-convenience" checked> コンビニ</label>
         <label><input type="checkbox" id="show-toilets" checked> トイレ</label>
       </div>
       <ul id="poi-list" class="list"></ul>
-      <p class="note">OpenStreetMapの登録データです。実際のお店・トイレがすべて載っているとは限りません。営業時間や利用可否は現地で確認してください。</p>
+      <p class="note">地図上部の「トイレ」「コンビニ」を押すと、表示中の範囲（広い表示では中心から半径約3km）で探します。ルート計算済みのときはルート沿い約600mも合わせて表示します。公衆トイレ・公園のトイレのほか、トイレのある施設も含みます。OpenStreetMapの登録データのため、すべて載っているとは限りません。営業時間や利用可否は現地で確認してください。</p>
     </div>
 
     <h2>歩道チェック</h2>
@@ -170,11 +167,11 @@
       <div class="nav-cell"><span class="stat-label">停止時間</span><span id="nav-stopped" class="nav-value">00:00</span></div>
     </div>
     <p id="nav-status" class="nav-status">ナビ未開始</p>
-    <p id="off-route" class="off-route hidden">⚠ ルートから離れています</p>
+    <p id="off-route" class="off-route hidden"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/></svg> ルートから離れています</p>
     <div class="toolbar center">
-      <button id="nav-start" class="btn primary big">▶ ナビ開始</button>
-      <button id="nav-pause" class="btn big hidden">⏸ 一時停止</button>
-      <button id="nav-finish" class="btn danger big hidden">■ 終了して保存</button>
+      <button id="nav-start" class="btn primary big">ナビ開始</button>
+      <button id="nav-pause" class="btn big hidden">一時停止</button>
+      <button id="nav-finish" class="btn danger big hidden">終了して保存</button>
     </div>
     <p class="note">時速3km未満が5秒続くと自動で計測を止め、動き出すと再開します。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
   </section>
@@ -201,7 +198,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v8</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v9</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -238,6 +235,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=8"></script>
+<script type="module" src="js/app.js?v=9"></script>
 </body>
 </html>

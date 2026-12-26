@@ -127,6 +127,21 @@ export function nearestOnPath(point, path) {
 
 // Auto-pause state machine.
 // Feed it {t (ms), speedKmh, movedM (metres since last sample)} samples.
+// Ray-casting point-in-polygon; polygon is [{lat, lon}, ...] (open or
+// closed ring). Used to name the park a public toilet sits in.
+export function pointInPolygon(point, polygon) {
+  if (!polygon || polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const a = polygon[i], b = polygon[j];
+    if ((a.lat > point.lat) !== (b.lat > point.lat) &&
+        point.lon < ((b.lon - a.lon) * (point.lat - a.lat)) / (b.lat - a.lat) + a.lon) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export class AutoPause {
   constructor({ pauseBelowKmh = 3, pauseAfterMs = 5000, resumeAboveKmh = 4, resumeMovedM = 12 } = {}) {
     this.pauseBelowKmh = pauseBelowKmh;
@@ -332,15 +347,20 @@ export function parseOsrmRoute(route) {
   };
 }
 
-export function turnArrow(modifier, type) {
-  if (type === "arrive") return "🏁";
+// Direction of the next maneuver as a rotation (degrees, 0 = straight
+// ahead) for the line-SVG arrow in the nav overlay; null on arrival
+// (the UI draws a flag instead). No emoji anywhere in the UI.
+export function turnArrowDeg(modifier, type) {
+  if (type === "arrive") return null;
   switch (modifier) {
-    case "left": case "sharp left": return "⬅";
-    case "right": case "sharp right": return "➡";
-    case "slight left": return "↖";
-    case "slight right": return "↗";
-    case "uturn": return "↩";
-    default: return "⬆";
+    case "left": return -90;
+    case "sharp left": return -135;
+    case "right": return 90;
+    case "sharp right": return 135;
+    case "slight left": return -45;
+    case "slight right": return 45;
+    case "uturn": return 180;
+    default: return 0;
   }
 }
 

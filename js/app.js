@@ -4,10 +4,10 @@ import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrow, estimateDurationS, compassLabel, snapThresholdM, roadShields,
-} from "./core.js?v=8";
-import { db, newId, getSetting, setSetting } from "./db.js?v=8";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js?v=8";
+  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, roadShields,
+} from "./core.js?v=9";
+import { db, newId, getSetting, setSetting } from "./db.js?v=9";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=9";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -79,8 +79,10 @@ function invalidateRoute() {
   state.distanceM = 0;
   state.durationS = 0;
   state.elevationProfile = null;
-  state.pois = [];
-  $("poi-section").classList.add("hidden");
+  state.pois = state.pois.filter((poi) => poi.centerDistM != null)
+    .map(({ alongM, fromRouteM, ...rest }) => rest);
+  if (!state.pois.length) $("poi-section").classList.add("hidden");
+  else renderPois();
   renderRouteStats();
   drawRouteLine();
 }
@@ -232,7 +234,7 @@ function modernizeMapStyle(style, pale = false) {
     out.layers.splice(out.layers.indexOf(shieldTemplate), 1, ...shields);
   }
 
-  // Neighbourhood labels (○○町○丁目) are dense in Japanese cities and make
+  // Neighbourhood labels (町名・丁目) are dense in Japanese cities and make
   // the map look speckled when zoomed out, so split them out of label_other
   // and only show them once sufficiently zoomed in (see the label branch).
   const labelOther = out.layers.find((l) => l.id === "label_other" && l.type === "symbol");
@@ -429,7 +431,7 @@ function modernizeMapStyle(style, pale = false) {
         setPaint(layer, "text-halo-blur", 0.5);
       } else if (id.startsWith("label_") || id === "airport") {
         if (id === "label_neighbourhood") {
-          // ○○町○丁目: only once zoomed in, with wide collision padding
+          // 町名・丁目: only once zoomed in, with wide collision padding
           // so they stay sparse instead of speckling the map.
           layer.minzoom = 14.8;
           setLayout(layer, "text-size", zoomStops([[14.8, 10.5], [16, 11.5], [17, 12]]));
@@ -917,7 +919,7 @@ function renderRouteStats() {
   $("stat-duration").textContent = formatDuration(state.durationS * 1000);
   if (state.elevationProfile) {
     const { gain, loss, min, max } = elevationGainLoss(state.elevationProfile.map((p) => p.ele));
-    $("stat-gain").textContent = `↑${Math.round(gain)} m / ↓${Math.round(loss)} m`;
+    $("stat-gain").textContent = `上り ${Math.round(gain)} m / 下り ${Math.round(loss)} m`;
     $("stat-ele-range").textContent = min === null ? "--" : `${Math.round(min)}〜${Math.round(max)} m`;
   } else {
     $("stat-gain").textContent = "未取得";
@@ -946,8 +948,10 @@ async function doCalc() {
     }
     state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
     state.elevationProfile = null;
-    state.pois = [];
-    $("poi-section").classList.add("hidden");
+    state.pois = state.pois.filter((poi) => poi.centerDistM != null)
+      .map(({ alongM, fromRouteM, ...rest }) => rest);
+    if (!state.pois.length) $("poi-section").classList.add("hidden");
+    else renderPois();
     drawRouteLine();
     renderRouteStats();
     map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
@@ -1055,27 +1059,101 @@ function drawElevationChart(profile) {
   ctx.fillText(formatDistance(maxDist), width - 58, height - 4);
 }
 
-const SVG_STORE = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M4 4h16l-1.2 5.2a3.4 3.4 0 0 1-3.3 2.6c-.9 0-1.7-.35-2.3-.95a3.4 3.4 0 0 1-4.4 0 3.4 3.4 0 0 1-2.3.95A3.4 3.4 0 0 1 3.2 9.2L4 4zm1 9.6V20h14v-6.4a4.6 4.6 0 0 1-2.5.7c-1.2 0-2.3-.45-3.1-1.2a4.6 4.6 0 0 1-6.3 0A4.6 4.6 0 0 1 5 13.6z"/></svg>';
-const SVG_WC = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M7 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm10 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM5.2 8h3.6v6H7.6v7H5.9v-7H4.7V8h.5zm8.3 0h3l1.8 6h-1.9l-.4-1.6h-2l-.4 1.6h-1.9l1.8-6zm1.5 3-0.6-2.2L13.8 11H15z"/></svg>';
+// Single-colour line icons (stroke = currentColor), Google-Maps style.
+// No emoji or filled pictograms anywhere in the UI.
+const lineIcon = (inner, size = 16) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+const SVG_STORE = lineIcon('<path d="M4 10.5 5.2 4h13.6L20 10.5"/><path d="M4 10.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0"/><path d="M5.5 13.5V20h13v-6.5"/><path d="M9.5 20v-4h5v4"/>');
+const SVG_WC = lineIcon('<circle cx="7" cy="4.5" r="1.8"/><path d="M7 8v5M4.8 10.5h4.4M7 13l-1.6 7M7 13l1.6 7"/><circle cx="16.5" cy="4.5" r="1.8"/><path d="M14.8 20l.8-5.5h1.8l.8 5.5M14.6 14.5 16.5 8l1.9 6.5M13.9 11h5.2"/>');
+const SVG_WALK = lineIcon('<circle cx="13" cy="4.2" r="1.8"/><path d="M12.5 7.5 10 11l2 2.5.8 4.5M12 13.5 9.5 17l-2 3.5M10 11l-2.8 1.8M12.5 7.5l2.3 2 2.7.8"/>', 15);
 function poiIconHtml(kind) {
   return `<div class="poi-icon ${kind}">${kind === "convenience" ? SVG_STORE : SVG_WC}</div>`;
 }
 
 // ---------------- POIs ----------------
-async function loadPois() {
-  if (state.geometry.length < 2) { toast("先にルート計算をしてください"); return false; }
+// The トイレ / コンビニ chips search the visible map area even before a
+// route exists; when a route is calculated, route-side POIs (~600m) are
+// merged in as well. A very wide view is clamped to a 3km radius around
+// the centre so Overpass stays fast and data use stays small.
+const POI_MAX_RADIUS_M = 3000;
+
+function currentSearchBounds() {
+  const b = map.getBounds();
+  const center = b.getCenter();
+  const c = { lat: center.lat, lon: center.lng };
+  if (!inTargetBbox(c)) throw new Error("対象範囲は岐阜県・愛知県です。地図をその範囲へ動かしてください");
+  const corner = b.getNorthEast();
+  const radiusM = haversine(c, { lat: corner.lat, lon: corner.lng });
+  let bounds = { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() };
+  let clamped = false;
+  if (radiusM > POI_MAX_RADIUS_M) {
+    clamped = true;
+    const dLat = POI_MAX_RADIUS_M / 111320;
+    const dLon = POI_MAX_RADIUS_M / (111320 * Math.max(0.2, Math.cos((c.lat * Math.PI) / 180)));
+    bounds = { south: c.lat - dLat, west: c.lon - dLon, north: c.lat + dLat, east: c.lon + dLon };
+  }
+  bounds = {
+    south: Math.max(bounds.south, TARGET_BBOX.minLat),
+    west: Math.max(bounds.west, TARGET_BBOX.minLon),
+    north: Math.min(bounds.north, TARGET_BBOX.maxLat),
+    east: Math.min(bounds.east, TARGET_BBOX.maxLon),
+  };
+  return { bounds, clamped, radiusM: Math.min(radiusM, POI_MAX_RADIUS_M) };
+}
+
+async function searchPois(kinds) {
   let ok = false;
   await withBusy($("poi-btn"), "検索中…", async () => {
-    const { pois, fromCache } = await fetchPois(state.geometry);
-    state.pois = pois;
+    const { bounds, clamped, radiusM } = currentSearchBounds();
+    const hasRoute = state.geometry.length >= 2;
+    const jobs = [fetchPoisInBounds(bounds, kinds)];
+    if (hasRoute) jobs.push(fetchPois(state.geometry));
+    const settled = await Promise.allSettled(jobs);
+    if (settled.every((r) => r.status === "rejected")) throw settled[0].reason;
+    const byId = new Map();
+    const boundsRes = settled[0].status === "fulfilled" ? settled[0].value : null;
+    const routeRes = hasRoute && settled[1].status === "fulfilled" ? settled[1].value : null;
+    for (const poi of boundsRes?.pois || []) byId.set(poi.id, { ...poi });
+    for (const poi of routeRes?.pois || []) {
+      if (!kinds.includes(poi.kind) && !(poi.hasToilet && kinds.includes("toilets"))) continue;
+      const prev = byId.get(poi.id);
+      byId.set(poi.id, { ...prev, ...poi, contextName: poi.contextName || prev?.contextName || "",
+        centerDistM: prev?.centerDistM });
+    }
+    state.pois = [...byId.values()].sort((a, b) =>
+      (a.alongM ?? Infinity) - (b.alongM ?? Infinity) ||
+      (a.centerDistM ?? Infinity) - (b.centerDistM ?? Infinity));
+    const radiusText = `中心から約${(radiusM / 1000).toFixed(1)}km`;
+    $("poi-heading").textContent = hasRoute
+      ? `コンビニ・トイレ（表示範囲 ${radiusText}＋ルート沿い約600m）`
+      : `コンビニ・トイレ（表示範囲 ${radiusText}）`;
     $("poi-section").classList.remove("hidden");
     renderPois();
     ok = true;
-    toast(fromCache ? "保存済みの施設情報を表示しました（通信なし）" : `${pois.length}件見つかりました`);
+    const counts = kinds.map((k) => {
+      const n = state.pois.filter((poi) => poi.kind === k || (k === "toilets" && poi.hasToilet)).length;
+      return `${k === "toilets" ? "トイレ" : "コンビニ"}${n}件`;
+    }).join("・");
+    const fromCache = (boundsRes?.fromCache ?? true) && (!hasRoute || (routeRes?.fromCache ?? true));
+    if (!state.pois.length) {
+      toast(`この範囲（${radiusText}）では見つかりませんでした。地図を動かすか、もう少し拡大して再検索してください`, 5200);
+    } else {
+      toast(`${counts}見つかりました${clamped ? `（広い表示のため${radiusText}で検索）` : ""}${fromCache ? "（保存済み・通信なし）" : ""}`, 4200);
+    }
+    if (settled.some((r) => r.status === "rejected")) {
+      toast("一部の検索に失敗しました。表示分だけ出しています", 4200);
+    }
   });
   return ok;
 }
-$("poi-btn").addEventListener("click", loadPois);
+
+$("poi-btn").addEventListener("click", async () => {
+  $("show-convenience").checked = true;
+  $("show-toilets").checked = true;
+  if (await searchPois(["convenience", "toilets"])) {
+    $("poi-section").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+});
 document.querySelectorAll("[data-chip]").forEach((chip) => {
   chip.addEventListener("click", async () => {
     const kind = chip.dataset.chip;
@@ -1087,11 +1165,7 @@ document.querySelectorAll("[data-chip]").forEach((chip) => {
         b.classList.toggle("active", b.dataset.chip === kind);
       }
     });
-    if (state.pois.length) {
-      $("poi-section").classList.remove("hidden");
-      renderPois();
-      $("poi-section").scrollIntoView({ behavior: "smooth", block: "nearest" });
-    } else if (await loadPois()) {
+    if (await searchPois([kind])) {
       $("poi-section").scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   });
@@ -1099,25 +1173,43 @@ document.querySelectorAll("[data-chip]").forEach((chip) => {
 $("show-convenience").addEventListener("change", renderPois);
 $("show-toilets").addEventListener("change", renderPois);
 
+function poiDetailText(poi) {
+  const parts = [];
+  if (poi.contextName) parts.push(poi.contextName);
+  if (poi.alongM != null) parts.push(`スタートから約${formatDistance(poi.alongM)}・ルートから約${poi.fromRouteM}m`);
+  else if (poi.centerDistM != null) parts.push(`地図の中心から約${formatDistance(poi.centerDistM)}`);
+  if (poi.kind === "convenience" && poi.hasToilet) parts.push("トイレあり");
+  if (poi.wheelchair === "yes") parts.push("車椅子対応");
+  else if (poi.wheelchair === "limited") parts.push("車椅子一部対応");
+  else if (poi.wheelchair === "no") parts.push("車椅子対応なし");
+  if (poi.fee === "no") parts.push("無料");
+  else if (poi.fee === "yes") parts.push("有料");
+  if (poi.access === "customers") parts.push("利用客向け");
+  else if (poi.access === "private") parts.push("関係者向けの可能性");
+  if (poi.openingHours) parts.push(`営業: ${poi.openingHours}`);
+  return parts.join("・");
+}
+
 function renderPois() {
   poiLayer.clearLayers();
   const showConv = $("show-convenience").checked;
   const showToi = $("show-toilets").checked;
-  const visible = state.pois.filter((p) => (p.kind === "convenience" ? showConv : showToi));
+  const visible = state.pois.filter((p) =>
+    (p.kind === "convenience" && showConv) || (p.hasToilet && showToi) || (p.kind === "toilets" && showToi));
   for (const poi of visible) {
     L.marker([poi.lat, poi.lon], {
       icon: L.divIcon({ className: "", html: poiIconHtml(poi.kind), iconSize: [28, 28], iconAnchor: [14, 14] }),
-    }).addTo(poiLayer).bindPopup(`<strong>${esc(poi.name)}</strong><br>スタートから約${formatDistance(poi.alongM)}／ルートから約${poi.fromRouteM}m${poi.openingHours ? `<br>営業: ${esc(poi.openingHours)}` : ""}`);
+    }).addTo(poiLayer).bindPopup(`<strong>${esc(poi.name)}</strong>${poiDetailText(poi) ? `<br>${esc(poiDetailText(poi))}` : ""}`);
   }
   $("poi-list").innerHTML = visible.length
     ? visible.map((poi) => `
       <li><div class="row">
         <span class="poi-list-icon">${poiIconHtml(poi.kind)}</span>
         <span class="grow"><strong>${esc(poi.name)}</strong>
-          <span class="sub">スタートから約${formatDistance(poi.alongM)}・ルートから約${poi.fromRouteM}m${poi.openingHours ? `・${esc(poi.openingHours)}` : ""}</span></span>
+          <span class="sub">${esc(poiDetailText(poi))}</span></span>
         <button class="btn small-btn" data-focus-poi="${poi.id}">地図</button>
       </div></li>`).join("")
-    : `<li>表示できる施設がありませんでした（データ未登録の場合もあります）。</li>`;
+    : `<li>表示できる施設がありませんでした。地図を動かして「トイレ」や「コンビニ」を押し直すか、範囲を変えて再検索してください（OpenStreetMap未登録の場合もあります）。</li>`;
   $("poi-list").querySelectorAll("[data-focus-poi]").forEach((b) => b.addEventListener("click", () => {
     const poi = state.pois.find((p) => p.id === b.dataset.focusPoi);
     if (poi) map.setView([poi.lat, poi.lon], Math.max(map.getZoom(), 16));
@@ -1133,7 +1225,7 @@ function renderChecks() {
     L.marker([check.lat, check.lon], {
       icon: L.divIcon({
         className: "",
-        html: `<div class="check-icon ${check.status === "ok" ? "ok" : check.status === "ng" ? "ng" : ""}"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#fff" d="M13.5 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9.8 21l1.7-4.6-1.6-1.3-.5 3.1H7.2l.8-5.2 3.4-3.2 2.5 1.4 2.2.5-.4 2-2.9-.7-1.5-.9 1.6 2.2 2.3 1.8L13.6 21H9.8z"/></svg></div>`,
+        html: `<div class="check-icon ${check.status === "ok" ? "ok" : check.status === "ng" ? "ng" : ""}">${SVG_WALK}</div>`,
         iconSize: [26, 26], iconAnchor: [13, 13],
       }),
     }).addTo(checkLayer).bindPopup(`歩道: ${STATUS_LABEL[check.status]}${check.memo ? `<br>${esc(check.memo)}` : ""}`);
@@ -1234,7 +1326,7 @@ function routeGainText(r) {
 function suggestedRouteName() {
   const names = state.waypoints.map((w) => (w.name || "").trim()).filter(Boolean);
   const date = new Date().toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
-  if (names.length >= 2) return `${names[0]} → ${names[names.length - 1]}`;
+  if (names.length >= 2) return `${names[0]} から ${names[names.length - 1]}`;
   if (names.length === 1) return `${names[0]} ルート（${date}）`;
   return `ルート ${date}`;
 }
@@ -1343,9 +1435,9 @@ function updateNavDisplay() {
   $("nav-elapsed").textContent = formatDuration(navElapsedMs());
   $("nav-stopped").textContent = formatDuration(nav.stoppedMs);
   if (!nav.running) $("nav-status").textContent = "ナビ未開始";
-  else if (nav.manualPaused) $("nav-status").textContent = "⏸ 一時停止中";
-  else if (nav.autoPause.state === "paused") $("nav-status").textContent = "⏸ 自動停止中（動き出すと再開）";
-  else $("nav-status").textContent = "▶ 計測中";
+  else if (nav.manualPaused) $("nav-status").textContent = "一時停止中";
+  else if (nav.autoPause.state === "paused") $("nav-status").textContent = "自動停止中（動き出すと再開）";
+  else $("nav-status").textContent = "計測中";
 }
 
 function updateNextTurn() {
@@ -1354,7 +1446,10 @@ function updateNextTurn() {
   const next = state.steps.find((s) => s.alongM > nav.progressM + 8);
   if (!next) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
-  $("turn-arrow").textContent = turnArrow(next.modifier, next.type);
+  const deg = turnArrowDeg(next.modifier, next.type);
+  $("turn-arrow").innerHTML = deg === null
+    ? lineIcon('<path d="M5 21V4"/><path d="M5 4.5c4-2 7 2 12 0v9c-5 2-8-2-12 0"/>', 30)
+    : `<span style="display:flex;transform:rotate(${deg}deg)">${lineIcon('<path d="M12 20V5"/><path d="m5.5 11.5 6.5-6.5 6.5 6.5"/>', 30)}</span>`;
   $("turn-text").textContent = turnLabel(next.modifier, next.type) + (next.name ? `（${next.name}）` : "");
   $("turn-distance").textContent = formatDistance(next.alongM - nav.progressM);
 }
@@ -1473,7 +1568,7 @@ $("nav-start").addEventListener("click", () => {
 
 $("nav-pause").addEventListener("click", () => {
   nav.manualPaused = !nav.manualPaused;
-  $("nav-pause").textContent = nav.manualPaused ? "▶ 再開" : "⏸ 一時停止";
+  $("nav-pause").textContent = nav.manualPaused ? "再開" : "一時停止";
   updateNavDisplay();
 });
 
@@ -1569,7 +1664,7 @@ function renderRideDetail(ride) {
       <div><span class="stat-label">停止時間</span><span class="stat-value">${formatDuration(ride.stoppedMs)}</span></div>
       <div><span class="stat-label">平均速度</span><span class="stat-value">${ride.avgSpeedKmh} km/h</span></div>
       <div><span class="stat-label">最高速度</span><span class="stat-value">${ride.maxSpeedKmh} km/h</span></div>
-      <div><span class="stat-label">獲得標高</span><span class="stat-value">↑${ride.gainM} m / ↓${ride.lossM} m</span></div>
+      <div><span class="stat-label">獲得標高</span><span class="stat-value">上り ${ride.gainM} m / 下り ${ride.lossM} m</span></div>
       <div><span class="stat-label">計画距離</span><span class="stat-value">${ride.plannedDistanceM ? formatDistance(ride.plannedDistanceM) : "--"}</span></div>
     </div>
     <p class="note">速度（km/h）</p>
