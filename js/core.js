@@ -366,12 +366,64 @@ export function mergeSnapCandidates(bikeList = [], carList = []) {
   return out.sort((a, b) => a.distance - b.distance);
 }
 
-// Ask "which road?" only when another distinct road is genuinely close to
-// the tap (parallel side street vs 国道248号), not at every junction.
-export function shouldAskSnapChoice(candidates) {
-  if (!candidates || candidates.length < 2) return false;
-  const [first, second] = candidates;
-  return second.distance <= 70 && second.distance - first.distance <= 50;
+// Strictly refine picker candidates. The v15 picker could list several
+// indistinguishable unnamed roads, including ones far beyond the nearest
+// road (the reported 2m / 7m / 21m / 34m list). Keep only roads that are
+// genuinely alternative interpretations of the same tap:
+//   - ordinary roads: within 12m of the nearest candidate;
+//   - major roads: within 25m, because tapping the sidewalk of a wide
+//     arterial such as 国道248号 can be that far from its centreline;
+//   - an absolute, zoom-dependent cap for every non-nearest candidate;
+//   - at most one unnamed road and one candidate per road name;
+//   - at most three choices, while preserving a qualifying major road.
+export function refineSnapCandidates(candidates = [], zoom = NaN) {
+  const sorted = [...candidates]
+    .filter((c) => c && Number.isFinite(c.distance) && c.distance >= 0)
+    .sort((a, b) => a.distance - b.distance);
+  if (!sorted.length) return [];
+
+  const nearestDistance = sorted[0].distance;
+  const absoluteCapM = !Number.isFinite(zoom) ? 70
+    : zoom >= 19 ? 35
+    : zoom >= 18 ? 45
+    : zoom >= 17 ? 55
+    : zoom >= 16 ? 70
+    : zoom >= 15 ? 85
+    : 100;
+
+  // For the picker, "major" means an arterial whose centreline can be far
+  // from its sidewalk. Ordinary named streets ending in 通り do not get
+  // the wider window merely because of their suffix.
+  const isPickerMajorRoad = (name = "") =>
+    /国道|県道|都道|府道|道道|バイパス|幹線|環状/.test(String(name));
+  const seenNames = new Set();
+  const qualifying = [];
+  for (const candidate of sorted) {
+    const name = String(candidate.name || "").trim();
+    const nameKey = name || "__unnamed__";
+    if (seenNames.has(nameKey)) continue;
+
+    const isNearest = qualifying.length === 0;
+    if (!isNearest) {
+      const relativeWindowM = isPickerMajorRoad(name) ? 25 : 12;
+      if (candidate.distance > nearestDistance + relativeWindowM) continue;
+      if (candidate.distance > absoluteCapM) continue;
+    }
+    seenNames.add(nameKey);
+    qualifying.push(candidate);
+  }
+
+  if (qualifying.length <= 3) return qualifying;
+  const firstThree = qualifying.slice(0, 3);
+  if (firstThree.some((c) => isPickerMajorRoad(c.name))) return firstThree;
+  const major = qualifying.slice(3).find((c) => isPickerMajorRoad(c.name));
+  return major ? [...qualifying.slice(0, 2), major] : firstThree;
+}
+
+// Ask "which road?" only after refinement leaves a real choice. A single
+// refined candidate is placed immediately without showing the modal.
+export function shouldAskSnapChoice(candidates, zoom = NaN) {
+  return refineSnapCandidates(candidates, zoom).length > 1;
 }
 
 // A road segment needs the car profile when any pin sits on a trunk /

@@ -4,12 +4,12 @@ import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, shouldAskSnapChoice, roadShields,
+  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute,
-} from "./core.js?v=15";
-import { db, newId, getSetting, setSetting } from "./db.js?v=15";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=15";
+} from "./core.js?v=16";
+import { db, newId, getSetting, setSetting } from "./db.js?v=16";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=16";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -783,15 +783,20 @@ let snapInFlight = false;
 // "Which road?" picker: shown when two distinct roads are close to the
 // tap (e.g. 国道248号 and the side street beside it). Mouse- and
 // touch-friendly buttons; cancel leaves no pin.
-function chooseSnapCandidate(candidates) {
+function chooseSnapCandidate(candidates, point) {
   return new Promise((resolve) => {
     const modal = $("snap-modal");
     const list = $("snap-candidate-list");
-    list.innerHTML = candidates.slice(0, 4).map((c, i) => `
+    list.innerHTML = candidates.slice(0, 3).map((c, i) => {
+      const direction = point && c.distance >= 3
+        ? `${compassLabel(bearing(point, c))}側・`
+        : "";
+      return `
       <button class="btn snap-candidate" data-snap-choice="${i}">
         <span class="grow"><strong>${esc(c.name || "名前のない道")}</strong>
-        <span class="sub">タップ位置から約${Math.round(c.distance)}m${c.profile === "car" ? "・国道などの幹線道路" : ""}</span></span>
-      </button>`).join("");
+        <span class="sub">${direction}タップ位置から約${Math.round(c.distance)}m${c.profile === "car" ? "・国道などの幹線道路" : ""}</span></span>
+      </button>`;
+    }).join("");
     const done = (value) => {
       modal.classList.add("hidden");
       list.querySelectorAll("[data-snap-choice]").forEach((b) => b.removeEventListener("click", onPick));
@@ -826,10 +831,11 @@ async function snapPoint(point, maxSnapM, { askChoice = false } = {}) {
       toast(`道から約${Math.round(nearest?.distance ?? 0)}m離れています。道の近くをクリック／タップするか、歩道の上を右クリック・長押し／「歩道・手動ピン」でなぞってください`, 4500);
       return null;
     }
-    if (askChoice && shouldAskSnapChoice(usable)) {
-      return await chooseSnapCandidate(usable);
+    const refined = refineSnapCandidates(usable, map.getZoom());
+    if (askChoice && refined.length > 1) {
+      return await chooseSnapCandidate(refined, point);
     }
-    return usable[0];
+    return refined[0];
   } catch (err) {
     toast(err.message || "道を確認できませんでした");
     return null;
