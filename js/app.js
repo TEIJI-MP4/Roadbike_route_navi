@@ -8,10 +8,10 @@ import {
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
-} from "./core.js?v=23";
-import { db, newId, getSetting, setSetting } from "./db.js?v=23";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=23";
-import { createSyncManager } from "./sync.js?v=23";
+} from "./core.js?v=25";
+import { db, newId, getSetting, setSetting } from "./db.js?v=25";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=25";
+import { createSyncManager } from "./sync.js?v=25";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -1800,10 +1800,19 @@ function renderAccessWays() {
   for (const way of state.accessWays) {
     if (!show[way.kind]) continue;
     const title = way.name || way.label;
+    const popup = `<strong>${esc(title)}</strong><br>${esc(way.label)}${way.detail ? `<br>${esc(way.detail)}` : ""}` +
+      `<br>OpenStreetMapのタグ由来です。未登録の地下道・歩道橋・跨線橋もあり、現地の標識が優先です。`;
     L.polyline(way.geometry.map((p) => [p.lat, p.lon]), ACCESS_STYLE[way.kind])
       .addTo(accessLayer)
-      .bindPopup(`<strong>${esc(title)}</strong><br>${esc(way.label)}${way.detail ? `<br>${esc(way.detail)}` : ""}` +
-        `<br>OpenStreetMapのタグ由来です。未登録の地下道・歩道橋・跨線橋もあり、現地の標識が優先です。`);
+      .bindPopup(popup);
+    if (way.kind === "underpass") {
+      // Many underpasses are mapped as 10-20m segments that hide under the
+      // wide road above; a midpoint dot keeps them visible and tappable.
+      const mid = way.geometry[Math.floor(way.geometry.length / 2)];
+      L.circleMarker([mid.lat, mid.lon], {
+        radius: 6, color: "#ffffff", weight: 2, fillColor: "#7b1fa2", fillOpacity: 0.95,
+      }).addTo(accessLayer).bindPopup(popup);
+    }
   }
   const count = (kind) => state.accessWays.filter((w) => w.kind === kind).length;
   $("access-counts").textContent = state.accessWays.length

@@ -13,8 +13,8 @@
 //   allow just that signed-in user to read/write.
 // - Deletes are tombstones (see core.js), merges are by id + updatedAt,
 //   and signing out never deletes local data.
-import { db } from "./db.js?v=23";
-import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=23";
+import { db } from "./db.js?v=25";
+import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=25";
 
 // Public web configuration (not a private key). Access control comes from
 // Firebase Authentication, the authorized-domain list, and Firestore rules.

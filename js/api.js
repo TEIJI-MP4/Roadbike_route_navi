@@ -362,7 +362,7 @@ export async function fetchPoisInBounds(bounds, kinds) {
 export async function fetchAccessWays(bounds) {
   const bbox = [bounds.south, bounds.west, bounds.north, bounds.east]
     .map((v) => v.toFixed(5)).join(",");
-  const key = `access3:` +
+  const key = `access4:` +
     [bounds.south, bounds.west, bounds.north, bounds.east].map((v) => v.toFixed(3)).join(",");
   const cached = await cacheGet(key);
   if (cached) { netStats.cacheHits += 1; return { ways: cached, fromCache: true }; }
@@ -370,6 +370,11 @@ export async function fetchAccessWays(bounds) {
   const query = `[out:json][timeout:30];(` +
     `way["highway"]["tunnel"~"^(yes|building_passage)$"]${a};` +
     `way["highway"]["covered"="yes"]["layer"~"^-"]${a};` +
+    // Underpass candidates mapped only as below-ground (layer<0) without
+    // a tunnel tag, plus ways named 地下道 etc. (core.js filters culverts,
+    // indoor/escalator and service ways out of the candidate rule).
+    `way["highway"~"^(footway|path|cycleway|pedestrian|steps|unclassified|residential|track)$"]["layer"~"^-"]${a};` +
+    `way["highway"]["name"~"地下道|地下歩道|アンダーパス"]${a};` +
     `way["highway"]["bicycle"~"^(yes|designated|permissive|official|no|private|dismount)$"]${a};` +
     `way["highway"="cycleway"]${a};` +
     `way["highway"]["cycleway"~"^(track|lane|shared_lane|opposite|opposite_lane|opposite_track|share_busway|crossing)$"]${a};` +

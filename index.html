@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=23">
+<link rel="stylesheet" href="css/styles.css?v=25">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v24</span>
+  <span class="version-badge" title="アプリのバージョン">v25</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -65,7 +65,7 @@
     <label><input type="checkbox" id="show-bridge-steps" checked> <span class="access-swatch bridge-steps"></span>歩道橋（階段のみ・スロープ不明）</label>
     <label><input type="checkbox" id="show-bike-ng" checked> <span class="access-swatch ng"></span>通行不可・<span class="access-swatch dismount"></span>降りて通行</label>
     <span id="access-counts" class="sub"></span>
-    <span class="sub">OpenStreetMapのタグ由来。未登録の地下道・歩道橋・跨線橋もあり、表示がない＝通行可ではありません。現地の標識が優先です。</span>
+    <span class="sub">OpenStreetMapのタグ由来。地下の記録（layer<0）のみでtunnelタグがない道も地下道候補として紫で表示します。未登録の地下道・歩道橋・跨線橋もあり、表示がない＝通行可ではありません。現地の標識が優先です。</span>
   </div>
   <div id="manual-mode-banner" class="manual-mode-banner hidden" role="status">手動ピン：タップした場所にそのまま置かれます</div>
   <div id="insert-mode-banner" class="insert-mode-banner hidden" role="status">
@@ -287,7 +287,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v24</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v25</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -385,6 +385,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=23"></script>
+<script type="module" src="js/app.js?v=25"></script>
 </body>
 </html>

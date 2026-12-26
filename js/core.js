@@ -607,9 +607,12 @@ export function routeProfileFor(points) {
 // Classification is tag-derived only. A missing bicycle tag means
 // "unknown", never "allowed": sidewalk legality in Japan is decided by
 // signs on the ground, which OSM often does not record. Underpasses are
-// ways explicitly tagged tunnel=yes / building_passage (or covered=yes
-// below ground); layer<0 alone only means "below something" (e.g. under
-// a bridge) and is not enough. Culverts (water) are excluded.
+// ways explicitly tagged tunnel=yes / building_passage, named 地下道 etc.,
+// covered=yes below ground, or — as candidates — pedestrian/small-road
+// ways recorded below ground (layer<0) without a tunnel tag, which is how
+// many Japanese underpasses are mapped (e.g. steps of a named underpass).
+// Culverts (water), indoor/escalator ways and service roads are excluded
+// from the layer<0 candidate rule to limit false positives.
 // Footbridges (bridge=yes on footway/path/cycleway/pedestrian/steps, or
 // footway=bridge) split by ramp evidence: ramp=yes / ramp:bicycle /
 // ramp:wheelchair / ramp:stroller, or a non-steps bridge way with a
@@ -686,8 +689,25 @@ export function classifyAccessWay(tags = {}, context = {}) {
   if (!ACCESS_HIGHWAYS.has(highway) && !(isManMadeBridge && namedRailBridge)) return null;
   const tunnel = String(tags.tunnel || "");
   const layer = Number(tags.layer);
+  const level = Number(tags.level);
+  const belowGround = (Number.isFinite(layer) && layer < 0) ||
+    (Number.isFinite(level) && level < 0);
+  const namedUnderpass = /地下道|地下歩道|横断地下|アンダーパス/.test(String(tags.name || ""));
+  const layerCandidate = Number.isFinite(layer) && layer < 0 &&
+    ["footway", "path", "cycleway", "pedestrian", "steps",
+     "unclassified", "residential", "track"].includes(highway) &&
+    tunnel !== "culvert" && !tags.waterway &&
+    String(tags.indoor || "") !== "yes" &&
+    String(tags.conveying || "") !== "yes";
   const isUnderpass = tunnel === "yes" || tunnel === "building_passage" ||
-    (String(tags.covered || "") === "yes" && Number.isFinite(layer) && layer < 0);
+    namedUnderpass || layerCandidate ||
+    (String(tags.covered || "") === "yes" && belowGround &&
+     ["footway", "path", "cycleway", "pedestrian", "steps"].includes(highway));
+  const underpassReason = tunnel === "yes" || tunnel === "building_passage"
+    ? "地下道・トンネルのタグ（tunnel等）"
+    : namedUnderpass ? "名前に地下道等を含む"
+    : layerCandidate ? "地下の記録（layer<0、tunnelタグなし）地下道候補"
+    : isUnderpass ? "屋根付きで地下の記録（covered=yes等）地下道候補" : "";
   const bicycle = String(tags.bicycle || "");
   const sidewalkBicycle = [tags["sidewalk:bicycle"], tags["sidewalk:left:bicycle"],
     tags["sidewalk:right:bicycle"], tags["sidewalk:both:bicycle"]]
@@ -755,7 +775,7 @@ export function classifyAccessWay(tags = {}, context = {}) {
     hasRamp,
     bike,
     label,
-    detail: [isUnderpass ? "地下道・トンネルのタグ（tunnel等）" : "",
+    detail: [underpassReason,
       isRailBridge ? "線路を跨ぐ橋（跨線橋）" : isBridge ? "歩道橋・高架のタグ（bridge等）" : "",
       hasSidewalk ? "歩道のタグ（sidewalk）" : "",
       kind === "rail-bridge-road" ? "歩道・自転車可否の記録なし（車道橋の可能性）" : "",
