@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=13">
+<link rel="stylesheet" href="css/styles.css?v=14">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v13</span>
+  <span class="version-badge" title="アプリのバージョン">v14</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -123,6 +123,7 @@
     <p id="elevation-error" class="error-note hidden" role="alert"></p>
     <div class="toolbar">
       <button id="save-route-open-btn" class="btn primary">名前を付けて保存</button>
+      <button id="share-current-btn" class="btn">リンクをコピー</button>
       <button id="elevation-btn" class="btn">標高を取得</button>
       <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
@@ -155,6 +156,7 @@
       <button id="export-gpx-btn" class="btn">GPX書き出し</button>
       <label class="btn file-btn">GPX読み込み<input id="import-gpx" type="file" accept=".gpx,application/gpx+xml" hidden></label>
     </div>
+    <p class="note">「リンクをコピー」で作る共有リンクには、ルートの経由地などがリンク自体に埋め込まれています。パソコンで作ったルートをスマホへ、スマホで作ったルートをパソコンへ、リンクを送るだけで開けます（アカウント不要）。ルートはサーバーに保存されませんが、<strong>リンクを知っている人は誰でもそのルートを見られます</strong>。自宅の近くが分かるルートは、送る相手に注意してください。</p>
   </section>
 
   <!-- ===== Navigation ===== -->
@@ -204,12 +206,17 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v13</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v14</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
       <button id="clear-tiles-btn" class="btn">地図キャッシュを消す</button>
     </div>
+    <h2>パソコンとスマホでルートを開く（端末間の移行）</h2>
+    <ul class="note-list">
+      <li><strong>共有リンク（おすすめ）</strong>: ルート作成タブの「リンクをコピー」（作成中のルート）や、保存したルート一覧の「リンクをコピー」で作ったリンクを、もう一方の端末で開くとそのルートが表示されます。開いた端末で「この端末に保存」すれば、その端末の保存一覧にも入ります。アカウントは不要で、ルートはサーバーに保存されません（リンク自体に埋め込まれています）。ただしリンクを知っている人は誰でも見られるので、自宅近くが分かるルートの送り先には注意してください。</li>
+      <li><strong>全データのJSON</strong>: 保存ルート・走行履歴・歩道チェックをまとめて移したいときは、履歴タブの「全データをJSON書き出し」でファイルを作り、もう一方の端末の履歴タブで「JSON読み込み」をしてください。同じデータは上書きされ、新しいデータが追加されます。機種変更やバックアップにも使えます。</li>
+    </ul>
     <h2>データ消費について</h2>
     <ul class="note-list">
       <li>地図は表示した範囲だけ読み込み、見たタイルは端末に保存して再表示時に通信しません。岐阜・愛知全体の事前ダウンロードはしません（地図提供元の規約のため）。</li>
@@ -236,11 +243,39 @@
   </div>
 </div>
 
+<div id="share-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+  <div class="modal-sheet">
+    <h2 id="share-modal-title">ルートの共有リンク</h2>
+    <p id="share-modal-summary" class="note"></p>
+    <textarea id="share-link-text" rows="4" readonly aria-label="共有リンク"></textarea>
+    <div class="toolbar">
+      <button id="share-copy-btn" class="btn primary big">リンクをコピー</button>
+      <button id="share-native-btn" class="btn big hidden">共有…</button>
+      <button id="share-modal-close" class="btn big">閉じる</button>
+    </div>
+    <p class="note">このリンクをパソコンやスマホで開くと、同じルートが表示されます。ルートはリンク自体に埋め込まれていて、サーバーには保存されません。ただし<strong>リンクを知っている人は誰でも見られます</strong>。自宅の近くが分かるルートは、送る相手に注意してください。</p>
+  </div>
+</div>
+
+<div id="import-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-modal-title">
+  <div class="modal-sheet">
+    <h2 id="import-modal-title">共有リンクのルート</h2>
+    <p id="import-modal-summary" class="note"></p>
+    <p id="import-modal-warning" class="note hidden">今作成中のルートは、共有リンクのルートに置き換わります（「戻す」で元に戻せます）。</p>
+    <div class="toolbar">
+      <button id="import-save-btn" class="btn primary big">この端末に保存して表示</button>
+      <button id="import-show-btn" class="btn big">表示だけする</button>
+      <button id="import-cancel-btn" class="btn big">キャンセル</button>
+    </div>
+    <p class="note">保存しないで表示だけしても、あとから「名前を付けて保存」でこの端末に保存できます。</p>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden" role="status"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=13"></script>
+<script type="module" src="js/app.js?v=14"></script>
 </body>
 </html>

@@ -537,3 +537,116 @@ export function roadShields(steps, geometry, spacingM = 2000) {
   }
   return out;
 }
+
+// ---- Share links (route in the URL hash, nothing on a server) ----
+// The whole route (waypoints, name, average speed, style) is packed into
+// the "#route=..." hash, so the link itself carries the route and opening
+// it on another device (PC <-> phone) shows the same route. Hashes are
+// not sent to the web server, and there is no account or storage involved:
+// anyone who has the link can see the route, so it is for sending to
+// yourself / people you trust, not for posting publicly.
+// Payload is compact JSON with coordinates rounded to 5 decimals (~1m):
+//   {v:1, n:name, s:"road"|"straight", a:avgSpeedKmh,
+//    w:[[lat, lon, name?, manual?1:0], ...]}
+// Encoded as base64url, prefixed "z." when deflate-compressed with
+// CompressionStream (shorter links) or "u." for plain UTF-8 JSON
+// (fallback where CompressionStream is unavailable, e.g. older Safari).
+const round5 = (x) => Math.round(x * 1e5) / 1e5;
+
+export function shareRoutePayload(route) {
+  const waypoints = (route?.waypoints || [])
+    .filter((w) => Number.isFinite(w?.lat) && Number.isFinite(w?.lon))
+    .map((w) => {
+      const entry = [round5(w.lat), round5(w.lon)];
+      const name = String(w.name || "").slice(0, 80);
+      if (name || w.manual) entry.push(name);
+      if (w.manual) entry.push(1);
+      return entry;
+    });
+  return {
+    v: 1,
+    n: String(route?.name || "").slice(0, 120),
+    s: route?.style === "straight" ? "straight" : "road",
+    a: [15, 18, 20, 25].includes(route?.avgSpeedKmh) ? route.avgSpeedKmh : 20,
+    w: waypoints,
+  };
+}
+
+function bytesToBase64Url(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlToBytes(text) {
+  const b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function deflateBytes(bytes) {
+  const stream = new Blob([bytes]).stream()
+    .pipeThrough(new CompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function inflateBytes(bytes) {
+  const stream = new Blob([bytes]).stream()
+    .pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+// Returns the "#route=..." hash value (without the leading "#").
+export async function encodeShareRoute(route) {
+  const payload = shareRoutePayload(route);
+  if (payload.w.length < 2) throw new Error("共有するには経由地が2つ以上必要です");
+  const raw = new TextEncoder().encode(JSON.stringify(payload));
+  if (typeof CompressionStream === "function") {
+    try {
+      const packed = await deflateBytes(raw);
+      if (packed.length < raw.length) return `route=z.${bytesToBase64Url(packed)}`;
+    } catch { /* fall through to uncompressed */ }
+  }
+  return `route=u.${bytesToBase64Url(raw)}`;
+}
+
+// Parses a location.hash (with or without "#"). Returns
+// {name, style, avgSpeedKmh, waypoints:[{lat, lon, name, manual?}]}
+// or null when there is no (valid) shared route in it.
+export async function decodeShareRoute(hash) {
+  const match = /(?:^#|^|&)route=([zu])\.([A-Za-z0-9_-]+)/.exec(String(hash || ""));
+  if (!match) return null;
+  try {
+    let bytes = base64UrlToBytes(match[2]);
+    if (match[1] === "z") {
+      if (typeof DecompressionStream !== "function") return null;
+      bytes = await inflateBytes(bytes);
+    }
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (payload?.v !== 1 || !Array.isArray(payload.w)) return null;
+    if (payload.w.length < 2 || payload.w.length > 200) return null;
+    const waypoints = [];
+    for (const entry of payload.w) {
+      if (!Array.isArray(entry)) return null;
+      const [lat, lon, name, manual] = entry;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+      if (!inTargetBbox({ lat, lon })) return null;
+      const wp = { lat, lon, name: typeof name === "string" ? name.slice(0, 80) : "" };
+      if (manual) wp.manual = true;
+      waypoints.push(wp);
+    }
+    return {
+      name: typeof payload.n === "string" ? payload.n.slice(0, 120) : "",
+      style: payload.s === "straight" ? "straight" : "road",
+      avgSpeedKmh: [15, 18, 20, 25].includes(payload.a) ? payload.a : 20,
+      waypoints,
+    };
+  } catch {
+    return null;
+  }
+}

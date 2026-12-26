@@ -562,3 +562,12 @@ body.nav-active .manual-mode-banner { display: none; }
 }
 .manual-toggle-btn { border: 1.5px solid #ffb74d; color: #e65100; font-weight: 700; }
 .manual-toggle-btn.is-manual { background: #fff3e0; }
+
+/* Share-link / import modals */
+.modal-sheet textarea {
+  width: 100%; box-sizing: border-box; font-size: 13px; line-height: 1.5;
+  padding: 10px 12px; border: 1.5px solid var(--line); border-radius: 12px;
+  outline: none; margin: 6px 0 4px; word-break: break-all; resize: vertical;
+  background: var(--sky-pale); color: var(--ink);
+}
+.modal-sheet textarea:focus { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(41,182,232,.2); }

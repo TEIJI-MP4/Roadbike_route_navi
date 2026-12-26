@@ -6,9 +6,10 @@ import {
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
-} from "./core.js?v=13";
-import { db, newId, getSetting, setSetting } from "./db.js?v=13";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=13";
+  encodeShareRoute, decodeShareRoute,
+} from "./core.js?v=14";
+import { db, newId, getSetting, setSetting } from "./db.js?v=14";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=14";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -1513,6 +1514,7 @@ async function renderSavedRoutes() {
         <span class="grow"><strong>${esc(r.name)}</strong>
           <span class="sub">${formatDistance(r.distanceM || 0)}${routeGainText(r)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・保存日 ${(r.savedAt || "").slice(0, 10)}</span></span>
         <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
+        <button class="btn small-btn" data-share-route="${r.id}">リンクをコピー</button>
         <button class="btn small-btn" data-gpx-route="${r.id}">GPX</button>
         <button class="btn small-btn danger" data-delete-route="${r.id}">削除</button>
       </div></li>`).join("")
@@ -1538,6 +1540,10 @@ async function renderSavedRoutes() {
     if (state.elevationProfile) drawElevationChart(state.elevationProfile);
     if (state.geometry.length) map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
     toast(`「${r.name}」を開きました`);
+  }));
+  $("saved-routes").querySelectorAll("[data-share-route]").forEach((b) => b.addEventListener("click", async () => {
+    const r = await db.get("routes", b.dataset.shareRoute);
+    if (r) openShareModal(r);
   }));
   $("saved-routes").querySelectorAll("[data-gpx-route]").forEach((b) => b.addEventListener("click", async () => {
     const r = await db.get("routes", b.dataset.gpxRoute);
@@ -1608,6 +1614,135 @@ $("save-modal-confirm").addEventListener("click", async () => {
 $("save-modal-name").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("save-modal-confirm").click();
 });
+
+// ---------------- Share links (PC <-> phone, no account/server) ----------------
+// The route travels inside the link hash itself; see core.js. Opening the
+// link on another device offers to display it and/or save it there.
+let shareModalRouteName = "";
+
+async function openShareModal(route) {
+  if (!route?.waypoints || route.waypoints.length < 2) {
+    toast("共有するには経由地が2つ以上必要です");
+    return;
+  }
+  try {
+    const hash = await encodeShareRoute(route);
+    const url = `${location.origin}${location.pathname}#${hash}`;
+    shareModalRouteName = route.name || "ロードバイク ルート";
+    $("share-modal-summary").textContent =
+      `「${shareModalRouteName}」・経由地${route.waypoints.length}点のリンクです（${url.length}文字）。`;
+    $("share-link-text").value = url;
+    $("share-native-btn").classList.toggle("hidden", typeof navigator.share !== "function");
+    $("share-modal").classList.remove("hidden");
+  } catch (err) {
+    toast(err.message || "リンクを作れませんでした");
+  }
+}
+function closeShareModal() { $("share-modal").classList.add("hidden"); }
+
+$("share-current-btn").addEventListener("click", () => {
+  openShareModal({
+    name: $("route-name").value.trim() || state.routeName || suggestedRouteName(),
+    style: $("route-style").value,
+    avgSpeedKmh: state.avgSpeedKmh,
+    waypoints: state.waypoints,
+  });
+});
+$("share-modal-close").addEventListener("click", closeShareModal);
+$("share-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeShareModal(); });
+$("share-copy-btn").addEventListener("click", async () => {
+  const text = $("share-link-text");
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text.value);
+    } else {
+      // Older browsers / non-secure contexts: select + execCommand, and if
+      // even that fails the link stays visible for manual copying.
+      text.focus();
+      text.select();
+      if (!document.execCommand("copy")) throw new Error("copy failed");
+    }
+    toast("リンクをコピーしました。もう一方の端末で開いてください");
+    closeShareModal();
+  } catch {
+    text.focus();
+    text.select();
+    toast("自動でコピーできませんでした。表示中のリンクを長押し／右クリックでコピーしてください", 5000);
+  }
+});
+$("share-native-btn").addEventListener("click", async () => {
+  try {
+    await navigator.share({
+      title: shareModalRouteName,
+      text: `ロードバイク ルート「${shareModalRouteName}」`,
+      url: $("share-link-text").value,
+    });
+    closeShareModal();
+  } catch (err) {
+    if (err?.name !== "AbortError") toast("共有できませんでした。リンクをコピーして送ってください");
+  }
+});
+
+// A shared route arriving via the URL hash. It is never applied silently:
+// the user chooses display-only or save-on-this-device, and is warned when
+// a route is already being edited (snapshot() keeps 戻す working). The hash
+// is cleared once the choice is made so a reload does not re-import.
+let pendingImport = null;
+
+function clearRouteHash() {
+  history.replaceState(null, "", location.pathname + location.search);
+}
+
+async function checkShareHash() {
+  if (!/(?:^#|&)route=/.test(location.hash)) return;
+  const decoded = await decodeShareRoute(location.hash);
+  if (!decoded) {
+    clearRouteHash();
+    toast("共有リンクを読み取れませんでした。リンクが途中で切れていないか確認してください", 5000);
+    return;
+  }
+  pendingImport = decoded;
+  const manualCount = decoded.waypoints.filter((w) => w.manual).length;
+  $("import-modal-summary").textContent =
+    `「${decoded.name || "無題のルート"}」・経由地${decoded.waypoints.length}点` +
+    (manualCount ? `（手動ピン${manualCount}点）` : "") +
+    `・平均${decoded.avgSpeedKmh}km/h・${decoded.style === "straight" ? "直線でつなぐ" : "道路に沿う"}`;
+  $("import-modal-warning").classList.toggle("hidden", state.waypoints.length === 0);
+  $("import-modal").classList.remove("hidden");
+}
+
+async function applyPendingImport(save) {
+  const route = pendingImport;
+  pendingImport = null;
+  $("import-modal").classList.add("hidden");
+  clearRouteHash();
+  if (!route) return;
+  snapshot();
+  state.waypoints = route.waypoints;
+  state.routeName = route.name;
+  $("route-name").value = route.name;
+  $("route-style").value = route.style;
+  state.avgSpeedKmh = route.avgSpeedKmh;
+  $("avg-speed").value = String(route.avgSpeedKmh);
+  setSetting("avgSpeedKmh", route.avgSpeedKmh).catch(() => {});
+  invalidateRoute();
+  renderWaypoints();
+  if (route.waypoints.length) {
+    map.fitBounds(L.latLngBounds(route.waypoints.map((w) => [w.lat, w.lon])),
+      { padding: [30, 30], maxZoom: 17 });
+  }
+  toast(`共有ルート「${route.name || "無題のルート"}」を表示します`);
+  await doCalc();
+  if (save) await saveCurrentRoute(route.name || suggestedRouteName());
+}
+$("import-show-btn").addEventListener("click", () => applyPendingImport(false));
+$("import-save-btn").addEventListener("click", () => applyPendingImport(true));
+$("import-cancel-btn").addEventListener("click", () => {
+  pendingImport = null;
+  $("import-modal").classList.add("hidden");
+  clearRouteHash();
+});
+window.addEventListener("hashchange", checkShareHash);
 
 $("export-gpx-btn").addEventListener("click", () => {
   const points = state.geometry.length ? state.geometry : state.waypoints;
@@ -2055,6 +2190,7 @@ async function init() {
   renderHistory();
   updateNavDisplay();
   updateNetIndicator();
+  await checkShareHash();
   if ("serviceWorker" in navigator) {
     // Force an update check on every launch (bypassing the HTTP cache for
     // sw.js) and reload once when a new service worker takes over, so a
