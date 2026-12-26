@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=9">
+<link rel="stylesheet" href="css/styles.css?v=10">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v9</span>
+  <span class="version-badge" title="アプリのバージョン">v10</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -110,10 +110,11 @@
     <div id="route-stats" class="stats-card hidden">
       <div><span class="stat-label">距離</span><span id="stat-distance" class="stat-value">--</span></div>
       <div><span class="stat-label" id="stat-duration-label">目安時間（平均20km/h・停止時間除く）</span><span id="stat-duration" class="stat-value">--</span></div>
-      <div><span class="stat-label">獲得標高</span><span id="stat-gain" class="stat-value">--</span></div>
-      <div><span class="stat-label">標高範囲</span><span id="stat-ele-range" class="stat-value">--</span></div>
+      <div><span class="stat-label">獲得標高（上り合計）</span><span id="stat-gain" class="stat-value gain-value">--</span><span id="stat-loss" class="stat-sub"></span></div>
+      <div><span class="stat-label">最低〜最高標高</span><span id="stat-ele-range" class="stat-value">--</span></div>
     </div>
     <canvas id="elevation-chart" class="chart hidden" height="120"></canvas>
+    <p id="elevation-note" class="note elevation-note hidden">標高は地形データからの推定値です。獲得標高は上りの合計で、最低〜最高標高とは別の値です。</p>
     <p id="elevation-error" class="error-note hidden" role="alert"></p>
     <div class="toolbar">
       <button id="save-route-open-btn" class="btn primary">名前を付けて保存</button>
@@ -198,7 +199,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v9</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v10</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -235,6 +236,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=9"></script>
+<script type="module" src="js/app.js?v=10"></script>
 </body>
 </html>

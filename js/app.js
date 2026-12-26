@@ -5,9 +5,9 @@ import {
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, roadShields,
-} from "./core.js?v=9";
-import { db, newId, getSetting, setSetting } from "./db.js?v=9";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=9";
+} from "./core.js?v=10";
+import { db, newId, getSetting, setSetting } from "./db.js?v=10";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -912,17 +912,21 @@ $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") do
 function renderRouteStats() {
   const has = state.geometry.length > 1;
   $("route-stats").classList.toggle("hidden", !has);
-  if (!has) { $("elevation-chart").classList.add("hidden"); return; }
+  if (!has) { $("elevation-chart").classList.add("hidden"); $("elevation-note").classList.add("hidden"); return; }
   $("stat-distance").textContent = formatDistance(state.distanceM);
   state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
   $("stat-duration-label").textContent = `目安時間（平均${state.avgSpeedKmh}km/h・停止時間除く）`;
   $("stat-duration").textContent = formatDuration(state.durationS * 1000);
   if (state.elevationProfile) {
     const { gain, loss, min, max } = elevationGainLoss(state.elevationProfile.map((p) => p.ele));
-    $("stat-gain").textContent = `上り ${Math.round(gain)} m / 下り ${Math.round(loss)} m`;
+    $("stat-gain").textContent = `${Math.round(gain)} m`;
+    $("stat-loss").textContent = `下り合計 ${Math.round(loss)} m`;
     $("stat-ele-range").textContent = min === null ? "--" : `${Math.round(min)}〜${Math.round(max)} m`;
   } else {
+    $("elevation-chart").classList.add("hidden");
+    $("elevation-note").classList.add("hidden");
     $("stat-gain").textContent = "未取得";
+    $("stat-loss").textContent = "";
     $("stat-ele-range").textContent = "未取得";
   }
 }
@@ -1024,6 +1028,7 @@ $("elevation-btn").addEventListener("click", async () => {
 function drawElevationChart(profile) {
   const canvas = $("elevation-chart");
   canvas.classList.remove("hidden");
+  $("elevation-note").classList.remove("hidden");
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth || 640;
   const height = 120;

@@ -505,3 +505,8 @@ h1, h2, .tab, .btn, .map-chip { font-weight: 600; }
 .gpin.goal span { color: #202124; }
 .turn-arrow { color: #fff; }
 .off-route svg { vertical-align: -3px; }
+
+/* ---- v10: elevation gain as a single clear value ---- */
+.gain-value { font-size: 26px; line-height: 1.15; }
+.stat-sub { font-size: 12px; color: var(--muted); }
+.elevation-note { margin: 4px 2px 8px; font-size: 12px; }
