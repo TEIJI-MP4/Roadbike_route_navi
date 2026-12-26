@@ -716,3 +716,50 @@ body.insert-mode .fs-hint { background: #0277bd; color: #fff; font-weight: 700; 
   font-weight: 800; font-size: 14px; line-height: 1.5;
   overflow-wrap: anywhere;
 }
+
+/* Underpass / bicycle-access legend */
+.access-legend {
+  position: absolute; left: 8px; bottom: 34px; z-index: 860;
+  background: rgba(255,255,255,.96); border-radius: 14px;
+  box-shadow: 0 3px 14px rgba(38,80,105,.25);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+  font-size: 13px; max-width: min(330px, calc(100% - 76px));
+}
+.access-legend-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.access-legend label { display: flex; align-items: center; gap: 6px; }
+.access-swatch { display: inline-block; width: 22px; height: 0; border-top: 4px solid #999; border-radius: 2px; flex: none; }
+.access-swatch.underpass { border-top: 4px dashed #7b1fa2; }
+.access-swatch.bike-ok { border-top-color: #2e9e4f; }
+.access-swatch.ng { border-top-color: #d32f2f; }
+.access-swatch.dismount { border-top: 4px dotted #ef6c00; }
+body.nav-active .access-legend { display: none; }
+.access-swatch.bridge-ramp { border-top-color: #00838f; }
+.access-swatch.bridge-steps { border-top: 4px dotted #8d6e63; }
+
+/* ---- v23: waypoint accordion (number only when closed) ---- */
+.list li.waypoint-item { padding: 4px 8px; margin-bottom: 2px; }
+.waypoint-number-btn {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  background: none; border: none; cursor: pointer; padding: 4px 2px;
+  font: inherit; color: inherit; text-align: left;
+}
+.waypoint-number {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 30px; height: 30px; padding: 0 6px; border-radius: 999px;
+  background: #e1f5fe; color: #01579b; font-weight: 800; font-size: 15px;
+}
+.waypoint-number.manual { background: #fff3e0; color: #e65100; border-radius: 8px; }
+.waypoint-chevron { color: #78909c; font-size: 14px; }
+.waypoint-detail { padding: 4px 2px 8px; display: flex; flex-direction: column; gap: 8px; }
+.waypoint-detail .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 560px) {
+  .waypoint-detail .card-actions .btn { flex: 1 1 calc(50% - 4px); padding: 10px 8px; }
+}
+/* Compact + insert buttons between closed rows; the armed one expands
+   to a full-width labelled pill so insert mode stays obvious. */
+.list li.insert-row { margin: 0 0 2px; text-align: center; }
+.insert-here-btn {
+  width: 34px; height: 26px; padding: 0; border-radius: 999px;
+  font-size: 15px; line-height: 1;
+}
+.insert-here-btn.active { width: 100%; height: auto; padding: 9px 12px; font-size: 13.5px; }

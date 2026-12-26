@@ -14,7 +14,7 @@
 //   send "Access-Control-Allow-Origin: *".
 
 import { cacheGet, cacheSet } from "./db.js";
-import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute, pointInPolygon, mergeSnapCandidates, routeProfileFor } from "./core.js";
+import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute, pointInPolygon, mergeSnapCandidates, routeProfileFor, parseAccessWays } from "./core.js";
 
 export const netStats = { requests: 0, bytes: 0, cacheHits: 0 };
 
@@ -350,6 +350,42 @@ export async function fetchPoisInBounds(bounds, kinds) {
     .sort((a, b) => a.centerDistM - b.centerDistM);
   await cacheSet(key, pois, 7 * DAY);
   return { pois, fromCache: false };
+}
+
+// ---- Underpasses & bicycle access ways (Overpass, visible area) ----
+// Only the visible bounds (clamped by the caller), only on chip press,
+// cached 7 days. Tag-derived classification lives in core.js
+// (classifyAccessWay): tunnel=yes/building_passage underpasses,
+// bicycle=yes/designated/permissive, cycleway lanes, sidewalk:bicycle,
+// highway=cycleway, and bicycle=no/dismount. Missing tags = unknown;
+// this never claims every underpass or sidewalk is recorded.
+export async function fetchAccessWays(bounds) {
+  const bbox = [bounds.south, bounds.west, bounds.north, bounds.east]
+    .map((v) => v.toFixed(5)).join(",");
+  const key = `access2:` +
+    [bounds.south, bounds.west, bounds.north, bounds.east].map((v) => v.toFixed(3)).join(",");
+  const cached = await cacheGet(key);
+  if (cached) { netStats.cacheHits += 1; return { ways: cached, fromCache: true }; }
+  const a = `(${bbox})`;
+  const query = `[out:json][timeout:30];(` +
+    `way["highway"]["tunnel"~"^(yes|building_passage)$"]${a};` +
+    `way["highway"]["covered"="yes"]["layer"~"^-"]${a};` +
+    `way["highway"]["bicycle"~"^(yes|designated|permissive|official|no|private|dismount)$"]${a};` +
+    `way["highway"="cycleway"]${a};` +
+    `way["highway"]["cycleway"~"^(track|lane|shared_lane|opposite|opposite_lane|opposite_track|share_busway|crossing)$"]${a};` +
+    `way["highway"]["cycleway:left"~"^(track|lane|shared_lane|opposite|opposite_lane|opposite_track)$"]${a};` +
+    `way["highway"]["cycleway:right"~"^(track|lane|shared_lane|opposite|opposite_lane|opposite_track)$"]${a};` +
+    `way["highway"]["sidewalk:bicycle"~"^(yes|designated)$"]${a};` +
+    `way["highway"]["sidewalk:left:bicycle"~"^(yes|designated)$"]${a};` +
+    `way["highway"]["sidewalk:right:bicycle"~"^(yes|designated)$"]${a};` +
+    `way["highway"~"^(footway|path|cycleway|pedestrian|steps)$"]["bridge"~"^(yes|viaduct)$"]${a};` +
+    `way["highway"~"^(footway|path|cycleway|pedestrian|steps)$"]["footway"="bridge"]${a};` +
+    `way["highway"="steps"]["ramp"="yes"]${a};` +
+    `);out geom 800;`;
+  const data = await overpassQuery(query);
+  const ways = parseAccessWays(data.elements, 600);
+  await cacheSet(key, ways, 7 * DAY);
+  return { ways, fromCache: false, truncated: (data.elements || []).length >= 800 };
 }
 
 // ---- Elevation profile ----

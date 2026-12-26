@@ -553,12 +553,23 @@ export function refineSnapCandidates(candidates = [], zoom = NaN) {
   // the wider window merely because of their suffix.
   const isPickerMajorRoad = (name = "") =>
     /国道|県道|都道|府道|道道|バイパス|幹線|環状/.test(String(name));
-  const seenNames = new Set();
+  const seenNames = new Map(); // name -> candidates already kept
   const qualifying = [];
   for (const candidate of sorted) {
     const name = String(candidate.name || "").trim();
     const nameKey = name || "__unnamed__";
-    if (seenNames.has(nameKey)) continue;
+    const sameName = seenNames.get(nameKey) || [];
+    if (sameName.length) {
+      // A divided arterial has two carriageways with the SAME name.
+      // Dropping the second one silently pinned the wrong (reverse)
+      // carriageway, and the route then drove past and came back.
+      // Keep a second same-name candidate when it is a genuinely
+      // separate carriageway (>=15m from the first) of a major road,
+      // so the picker can offer both sides.
+      const separateCarriageway = isPickerMajorRoad(name) && sameName.length < 2 &&
+        sameName.every((o) => haversine(o, candidate) >= 15);
+      if (!separateCarriageway) continue;
+    }
 
     const isNearest = qualifying.length === 0;
     if (!isNearest) {
@@ -566,7 +577,7 @@ export function refineSnapCandidates(candidates = [], zoom = NaN) {
       if (candidate.distance > nearestDistance + relativeWindowM) continue;
       if (candidate.distance > absoluteCapM) continue;
     }
-    seenNames.add(nameKey);
+    seenNames.set(nameKey, [...sameName, candidate]);
     qualifying.push(candidate);
   }
 
@@ -590,6 +601,157 @@ export function routeProfileFor(points) {
   const needsCar = (points || []).some((w) =>
     w.roadProfile === "car" || /国道|バイパス/.test(w.roadName || w.name || ""));
   return needsCar ? "car" : "bike";
+}
+
+// ---- Underpasses & bicycle access (OpenStreetMap tags) ----
+// Classification is tag-derived only. A missing bicycle tag means
+// "unknown", never "allowed": sidewalk legality in Japan is decided by
+// signs on the ground, which OSM often does not record. Underpasses are
+// ways explicitly tagged tunnel=yes / building_passage (or covered=yes
+// below ground); layer<0 alone only means "below something" (e.g. under
+// a bridge) and is not enough. Culverts (water) are excluded.
+// Footbridges (bridge=yes on footway/path/cycleway/pedestrian/steps, or
+// footway=bridge) split by ramp evidence: ramp=yes / ramp:bicycle /
+// ramp:wheelchair / ramp:stroller, or a non-steps bridge way with a
+// bicycle-ok tag or a gentle incline, counts as "ramp" (ride or push
+// through). Steps without ramp evidence stay "steps/unknown" and are
+// never treated as bicycle-rideable.
+const ACCESS_HIGHWAYS = new Set([
+  "cycleway", "path", "footway", "pedestrian", "steps", "living_street",
+  "residential", "service", "unclassified", "tertiary", "secondary",
+  "primary", "trunk", "track",
+]);
+const BIKE_OK_VALUES = new Set(["yes", "designated", "permissive", "official"]);
+const BIKE_NG_VALUES = new Set(["no", "private", "forbidden"]);
+const CYCLEWAY_OK_VALUES = new Set([
+  "track", "lane", "shared_lane", "opposite", "opposite_lane",
+  "opposite_track", "share_busway", "crossing",
+]);
+
+export function classifyAccessWay(tags = {}) {
+  const highway = String(tags.highway || "");
+  if (!ACCESS_HIGHWAYS.has(highway)) return null;
+  const tunnel = String(tags.tunnel || "");
+  const layer = Number(tags.layer);
+  const isUnderpass = tunnel === "yes" || tunnel === "building_passage" ||
+    (String(tags.covered || "") === "yes" && Number.isFinite(layer) && layer < 0);
+  const bicycle = String(tags.bicycle || "");
+  const sidewalkBicycle = [tags["sidewalk:bicycle"], tags["sidewalk:left:bicycle"],
+    tags["sidewalk:right:bicycle"], tags["sidewalk:both:bicycle"]]
+    .map((v) => String(v || "")).find(Boolean) || "";
+  const cyclewayValues = [tags.cycleway, tags["cycleway:left"], tags["cycleway:right"],
+    tags["cycleway:both"]].map((v) => String(v || "")).filter(Boolean);
+  const hasCycleway = cyclewayValues.some((v) => CYCLEWAY_OK_VALUES.has(v));
+
+  let bike = null; // "ok" | "ng" | "dismount" | null (unknown)
+  let bikeReason = "";
+  if (BIKE_NG_VALUES.has(bicycle) || String(tags.access || "") === "no") {
+    bike = "ng"; bikeReason = "自転車通行不可のタグ（bicycle=no等）";
+  } else if (bicycle === "dismount") {
+    bike = "dismount"; bikeReason = "降りて通行のタグ（bicycle=dismount）";
+  } else if (BIKE_OK_VALUES.has(bicycle)) {
+    bike = "ok"; bikeReason = `自転車通行可のタグ（bicycle=${bicycle}）`;
+  } else if (BIKE_OK_VALUES.has(sidewalkBicycle)) {
+    bike = "ok"; bikeReason = `歩道の自転車通行可タグ（sidewalk:bicycle=${sidewalkBicycle}）`;
+  } else if (highway === "cycleway") {
+    bike = "ok"; bikeReason = "自転車道（highway=cycleway）";
+  } else if (hasCycleway) {
+    bike = "ok"; bikeReason = `自転車レーン等あり（cycleway=${cyclewayValues.join(",")}）`;
+  }
+  const isBridge = ["footway", "path", "cycleway", "pedestrian", "steps"].includes(highway) &&
+    (String(tags.bridge || "") === "yes" || String(tags.footway || "") === "bridge" ||
+     String(tags.bridge || "") === "viaduct");
+  const rampValues = [tags.ramp, tags["ramp:bicycle"], tags["ramp:wheelchair"],
+    tags["ramp:stroller"]].map((v) => String(v || "")).filter(Boolean);
+  const hasRampTag = rampValues.some((v) => v === "yes");
+  const incline = String(tags.incline || "");
+  const inclinePct = Number.parseFloat(incline);
+  const gentleIncline = incline === "up" || incline === "down" ||
+    (Number.isFinite(inclinePct) && Math.abs(inclinePct) <= 12);
+  const isSteps = highway === "steps";
+  // Ramp evidence: explicit ramp tag, or a sloped (non-steps) bridge the
+  // tags already allow bicycles on. Steps alone never count as rideable.
+  const hasRamp = isBridge && bike !== "ng" &&
+    (hasRampTag || (!isSteps && bike === "ok") || (!isSteps && gentleIncline && bike !== null));
+  if (!isUnderpass && !isBridge && !bike) return null;
+  const kind = isUnderpass ? "underpass"
+    : isBridge ? (hasRamp ? "bridge-ramp" : "bridge-steps")
+    : bike === "ok" ? "bike-ok" : bike;
+  const label = isUnderpass ? "地下道"
+    : kind === "bridge-ramp" ? "歩道橋（スロープあり）"
+    : kind === "bridge-steps" ? (isSteps ? "歩道橋（階段のみ・不明）" : "歩道橋（スロープ不明）")
+    : bike === "ok" ? "自転車通行可"
+    : bike === "dismount" ? "降りて通行" : "自転車通行不可";
+  return {
+    kind,
+    isUnderpass,
+    isBridge,
+    hasRamp,
+    bike,
+    label,
+    detail: [isUnderpass ? "地下道・トンネルのタグ（tunnel等）" : "",
+      isBridge ? "歩道橋・高架のタグ（bridge等）" : "",
+      hasRampTag ? "スロープのタグ（ramp=yes等）" : "",
+      isBridge && !hasRamp ? "スロープの記録なし（階段のみの可能性）" : "",
+      bikeReason,
+      (isUnderpass || isBridge) && !bike ? "自転車可否はタグ不明（現地標識を確認）" : ""]
+      .filter(Boolean).join("・"),
+    name: tags.name || "",
+    highway,
+  };
+}
+
+// Parse Overpass way elements (out geom) into drawable access ways.
+// Dedupe by id, require real geometry, cap the count for rendering.
+export function parseAccessWays(elements = [], maxWays = 600) {
+  const seen = new Set();
+  const ways = [];
+  for (const el of elements || []) {
+    if (!el || el.type !== "way" || seen.has(el.id)) continue;
+    const info = classifyAccessWay(el.tags || {});
+    if (!info) continue;
+    const geometry = (el.geometry || [])
+      .filter((g) => Number.isFinite(g?.lat) && Number.isFinite(g?.lon))
+      .map((g) => ({ lat: g.lat, lon: g.lon }));
+    if (geometry.length < 2) continue;
+    seen.add(el.id);
+    ways.push({ id: `way/${el.id}`, ...info, geometry });
+    if (ways.length >= maxWays) break;
+  }
+  return ways;
+}
+
+// ---- Wrong-carriageway backtrack detection ----
+// A pin snapped to the opposite carriageway of a divided arterial (or the
+// wrong side of a one-way street) makes the car profile drive past the
+// pin, U-turn at an interchange, and come back — the drawn route visibly
+// returns on itself. Detect that shape: project the geometry onto the
+// A->B axis; a genuine route stays roughly between the endpoints, while a
+// backtrack overshoots far beyond B (or behind A) and is much longer
+// than the straight distance. Legitimate detours (river, hill) curve
+// sideways instead of overshooting along the axis, so they survive.
+export function detectRouteBacktrack(geometry = [], a, b) {
+  const straightM = a && b ? haversine(a, b) : 0;
+  const routeM = pathDistance(geometry);
+  const none = { backtrack: false, straightM, routeM, ratio: straightM ? routeM / straightM : 0, overshootM: 0 };
+  if (!a || !b || geometry.length < 3 || straightM < 40) return none;
+  const kx = rad(1) * R * Math.cos(rad(a.lat));
+  const ky = rad(1) * R;
+  const ax = a.lon * kx, ay = a.lat * ky;
+  const dx = b.lon * kx - ax, dy = b.lat * ky - ay;
+  const len = Math.hypot(dx, dy);
+  if (!len) return none;
+  const ux = dx / len, uy = dy / len;
+  let minT = Infinity, maxT = -Infinity;
+  for (const p of geometry) {
+    const t = (p.lon * kx - ax) * ux + (p.lat * ky - ay) * uy;
+    if (t < minT) minT = t;
+    if (t > maxT) maxT = t;
+  }
+  const overshootM = Math.max(0, maxT - straightM, -minT);
+  const ratio = routeM / straightM;
+  const backtrack = overshootM > Math.max(150, straightM * 0.6) && ratio > 1.7;
+  return { backtrack, straightM, routeM, ratio, overshootM };
 }
 
 export function snapAllowanceM(baseMaxM, roadName = "", zoom = NaN) {

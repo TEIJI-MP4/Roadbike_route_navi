@@ -7,11 +7,11 @@ import {
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-  clampInsertIndex, insertWaypointAt, buildSavedRouteRecord,
-} from "./core.js?v=22";
-import { db, newId, getSetting, setSetting } from "./db.js?v=22";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=22";
-import { createSyncManager } from "./sync.js?v=22";
+  clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
+} from "./core.js?v=23";
+import { db, newId, getSetting, setSetting } from "./db.js?v=23";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=23";
+import { createSyncManager } from "./sync.js?v=23";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -113,9 +113,12 @@ const state = {
   durationS: 0,
   elevationProfile: null,
   pois: [],
+  accessWays: [],
+  accessVisible: false,
   checks: [],
   routeName: "",
   insertAtIndex: null, // null = append; otherwise insert next pin at this position
+  openWaypointIndex: null, // accordion: only this waypoint card is open
   editingRouteId: null, // saved route being edited (overwrite target)
   editingRouteName: "",
   undoStack: [],
@@ -725,6 +728,7 @@ const manualPreview = L.polyline([], {
 const waypointLayer = L.layerGroup().addTo(map);
 const poiLayer = L.layerGroup().addTo(map);
 const checkLayer = L.layerGroup().addTo(map);
+const accessLayer = L.layerGroup().addTo(map);
 let currentMarker = null;
 
 function drawRouteLine() {
@@ -877,26 +881,44 @@ function renderWaypoints() {
   });
 
   const list = $("waypoint-list");
-  // Insert rows sit before the first pin, between every pair, and after
-  // the last pin, so a forgotten stop can be added in the middle without
-  // rebuilding the route. The armed row stays highlighted.
+  // Accordion list: closed rows show the number only (plus a small +
+  // insert button between rows), so a long route stays scannable on a
+  // phone. Tapping a number opens just that waypoint's detail/actions.
+  if (state.openWaypointIndex !== null &&
+      (state.openWaypointIndex < 0 || state.openWaypointIndex >= state.waypoints.length)) {
+    state.openWaypointIndex = null;
+  }
   const insertRow = (at) => {
     const active = state.insertAtIndex === at;
-    return `<li class="insert-row"><button class="insert-here-btn${active ? " active" : ""}" data-insert-at="${at}" aria-pressed="${active}">${active ? `挿入モード中：${insertPositionLabel(at)}に追加（もう一度押すとキャンセル）` : `＋ ここに追加（${insertPositionLabel(at)}）`}</button></li>`;
+    return `<li class="insert-row"><button class="insert-here-btn${active ? " active" : ""}" data-insert-at="${at}" aria-pressed="${active}" aria-label="${esc(insertPositionLabel(at))}にピンを追加" title="${esc(insertPositionLabel(at))}に追加">${active ? `挿入モード中：${insertPositionLabel(at)}に追加（もう一度押すとキャンセル）` : "＋"}</button></li>`;
   };
   list.innerHTML = state.waypoints.length
-    ? insertRow(0) + state.waypoints.map((wp, i) => `
-      <li><div class="card-row">
-        <span class="card-main"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
-          <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
-        <span class="card-actions">
-          <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
-          <button class="btn small-btn" data-focus-wp="${i}">地図</button>
-          <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
-          <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
-        </span>
-      </div></li>${insertRow(i + 1)}`).join("")
+    ? insertRow(0) + state.waypoints.map((wp, i) => {
+      const open = state.openWaypointIndex === i;
+      return `
+      <li class="waypoint-item${open ? " open" : ""}">
+        <button class="waypoint-number-btn" data-toggle-wp="${i}" aria-expanded="${open}" aria-label="経由地${i + 1}の詳細を${open ? "閉じる" : "開く"}">
+          <span class="waypoint-number${wp.manual ? " manual" : ""}">${i + 1}</span>
+          <span class="waypoint-chevron" aria-hidden="true">${open ? "▾" : "▸"}</span>
+        </button>
+        ${open ? `<div class="waypoint-detail">
+          <div class="card-main"><strong>${esc(wp.name || "地図上の地点")}</strong>${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
+            <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></div>
+          <div class="card-actions">
+            <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
+            <button class="btn small-btn" data-focus-wp="${i}">地図</button>
+            <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
+            <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
+          </div>
+        </div>` : ""}
+      </li>${insertRow(i + 1)}`;
+    }).join("")
     : `<li>まだ経由地がありません。地図をタップするか、場所を検索してください。</li>`;
+  list.querySelectorAll("[data-toggle-wp]").forEach((b) => b.addEventListener("click", () => {
+    const index = Number(b.dataset.toggleWp);
+    state.openWaypointIndex = state.openWaypointIndex === index ? null : index;
+    renderWaypoints();
+  }));
   list.querySelectorAll("[data-insert-at]").forEach((b) => b.addEventListener("click", () => {
     const at = Number(b.dataset.insertAt);
     if (state.insertAtIndex === at) {
@@ -910,6 +932,8 @@ function renderWaypoints() {
     snapshot();
     const index = Number(b.dataset.deleteWp);
     state.waypoints.splice(index, 1);
+    if (state.openWaypointIndex === index) state.openWaypointIndex = null;
+    else if (state.openWaypointIndex !== null && index < state.openWaypointIndex) state.openWaypointIndex -= 1;
     // Keep an armed insert target pointing at the same gap.
     if (state.insertAtIndex !== null && index < state.insertAtIndex) state.insertAtIndex -= 1;
     if (state.insertAtIndex !== null) {
@@ -949,7 +973,7 @@ function chooseSnapCandidate(candidates, point) {
       return `
       <button class="btn snap-candidate" data-snap-choice="${i}">
         <span class="grow"><strong>${esc(c.name || "名前のない道")}</strong>
-        <span class="sub">${direction}タップ位置から約${Math.round(c.distance)}m${c.profile === "car" ? "・国道などの幹線道路" : ""}</span></span>
+        <span class="sub">${direction}タップ位置から約${Math.round(c.distance)}m${c.profile === "car" ? "・国道などの幹線道路" : ""}${c.name && candidates.filter((o) => o.name === c.name).length > 1 ? "・反対車線の可能性（進行方向側を選んでね）" : ""}</span></span>
       </button>`;
     }).join("");
     const done = (value) => {
@@ -1418,12 +1442,42 @@ async function doCalc() {
     const parts = [];
     let usedCache = false;
     let usedCarProfile = false;
+    let backtrackFixed = 0;
     for (const seg of segments) {
       if (seg.kind === "road") {
-        const route = await routeWaypoints(seg.points);
-        if (route.fromCache) usedCache = true;
-        if (route.profile === "car") usedCarProfile = true;
-        parts.push(route);
+        // Arterial (car-profile) runs are routed pin-to-pin so a pin on
+        // the reverse carriageway can be detected per pair: the car
+        // profile would drive past it, U-turn and come back, drawing a
+        // route that returns on itself. Such a pair is replaced with a
+        // straight (sidewalk-assumed) connection plus a warning, instead
+        // of drawing a movement a bicycle cannot make. Ordinary bicycle
+        // runs keep the single fast request.
+        const pairs = routeProfileFor(seg.points) === "car"
+          ? seg.points.slice(0, -1).map((p, i) => ({
+            fromIndex: seg.fromIndex + i, toIndex: seg.fromIndex + i + 1,
+            points: [p, seg.points[i + 1]],
+          }))
+          : [{ fromIndex: seg.fromIndex, toIndex: seg.toIndex, points: seg.points }];
+        for (const pair of pairs) {
+          const route = await routeWaypoints(pair.points);
+          if (route.fromCache) usedCache = true;
+          if (route.profile === "car") usedCarProfile = true;
+          const a = pair.points[0];
+          const b = pair.points[pair.points.length - 1];
+          if (pair.points.length === 2 &&
+              detectRouteBacktrack(route.geometry, a, b).backtrack) {
+            backtrackFixed += 1;
+            const geometry = [{ lat: a.lat, lon: a.lon }, { lat: b.lat, lon: b.lon }];
+            parts.push({
+              geometry,
+              distance: pathDistance(geometry),
+              steps: buildStraightSteps(state.waypoints,
+                { fromIndex: pair.fromIndex, toIndex: pair.toIndex }),
+            });
+          } else {
+            parts.push(route);
+          }
+        }
       } else {
         const geometry = seg.points.map((w) => ({ lat: w.lat, lon: w.lon }));
         parts.push({
@@ -1437,7 +1491,8 @@ async function doCalc() {
     state.geometry = joined.geometry;
     state.steps = joined.steps;
     state.distanceM = joined.distance;
-    if (usedCarProfile) toast("国道など幹線道路を通る区間を含みます。自転車通行可否は現地の標識で確認してください", 5500);
+    if (backtrackFixed) toast("反対車線側のピンでルートが戻ってしまう区間を、歩道想定の直線接続に置き換えました。歩道を通れるか標識で確認してください", 6500);
+    else if (usedCarProfile) toast("国道など幹線道路を通る区間を含みます。自転車通行可否は現地の標識で確認してください", 5500);
     else if (usedCache) toast("保存済みルートを再利用しました（通信なし）");
     state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
     state.elevationProfile = null;
@@ -1633,6 +1688,11 @@ document.querySelectorAll("[data-chip]").forEach((chip) => {
   chip.addEventListener("click", async () => {
     const kind = chip.dataset.chip;
     if (kind === "waypoint" || kind === "manual" || kind === "check") { setMode(kind); return; }
+    if (kind === "access") {
+      if (state.accessVisible) hideAccessWays();
+      else await loadAccessWays();
+      return;
+    }
     $("show-convenience").checked = kind === "convenience";
     $("show-toilets").checked = kind === "toilets";
     document.querySelectorAll("[data-chip]").forEach((b) => {
@@ -1688,6 +1748,80 @@ function renderPois() {
     const poi = state.pois.find((p) => p.id === b.dataset.focusPoi);
     if (poi) map.setView([poi.lat, poi.lon], Math.max(map.getZoom(), 16));
   }));
+}
+
+// ---------------- Underpasses & bicycle access ----------------
+// Visible-area only, on chip press, cached 7 days in api.js. Colours:
+// underpass = purple dashed, bicycle-ok = green, dismount = orange,
+// bicycle-ng = red. Tag-derived only (OpenStreetMap); missing tags mean
+// unknown, and signs on the ground always win.
+const ACCESS_STYLE = {
+  "underpass": { color: "#7b1fa2", weight: 5, opacity: 0.9, dashArray: "7 5" },
+  "bike-ok": { color: "#2e9e4f", weight: 4, opacity: 0.85 },
+  "dismount": { color: "#ef6c00", weight: 4, opacity: 0.9, dashArray: "3 6" },
+  "ng": { color: "#d32f2f", weight: 4, opacity: 0.9 },
+  "bridge-ramp": { color: "#00838f", weight: 5, opacity: 0.92 },
+  "bridge-steps": { color: "#8d6e63", weight: 4, opacity: 0.85, dashArray: "2 6" },
+};
+const ACCESS_MIN_ZOOM = 14;
+
+function renderAccessWays() {
+  accessLayer.clearLayers();
+  if (!state.accessVisible) return;
+  const show = {
+    "underpass": $("show-underpass").checked,
+    "bike-ok": $("show-bike-ok").checked,
+    "dismount": $("show-bike-ng").checked,
+    "ng": $("show-bike-ng").checked,
+    "bridge-ramp": $("show-bridge-ramp").checked,
+    "bridge-steps": $("show-bridge-steps").checked,
+  };
+  for (const way of state.accessWays) {
+    if (!show[way.kind]) continue;
+    const title = way.name || way.label;
+    L.polyline(way.geometry.map((p) => [p.lat, p.lon]), ACCESS_STYLE[way.kind])
+      .addTo(accessLayer)
+      .bindPopup(`<strong>${esc(title)}</strong><br>${esc(way.label)}${way.detail ? `<br>${esc(way.detail)}` : ""}` +
+        `<br>OpenStreetMapのタグ由来です。未登録の地下道・歩道もあり、現地の標識が優先です。`);
+  }
+  const count = (kind) => state.accessWays.filter((w) => w.kind === kind).length;
+  $("access-counts").textContent = state.accessWays.length
+    ? `地下道${count("underpass")}・通行可${count("bike-ok")}・歩道橋スロープあり${count("bridge-ramp")}・階段のみ/不明${count("bridge-steps")}・降りて通行${count("dismount")}・通行不可${count("ng")}（表示範囲内）`
+    : "この範囲では見つかりませんでした（未登録の場合もあります）";
+}
+
+async function loadAccessWays() {
+  if (map.getZoom() < ACCESS_MIN_ZOOM) {
+    toast("地下道・自転車通行の表示は、地図をもう少し拡大してから押してください（通信と描画を抑えるため）", 5000);
+    return false;
+  }
+  let ok = false;
+  await withBusy($("access-refresh-btn"), "取得中…", async () => {
+    const { bounds, clamped, radiusM } = currentSearchBounds();
+    const { ways, fromCache, truncated } = await fetchAccessWays(bounds);
+    state.accessWays = ways;
+    state.accessVisible = true;
+    $("access-legend").classList.remove("hidden");
+    document.querySelector('[data-chip="access"]')?.classList.add("active");
+    renderAccessWays();
+    ok = true;
+    toast(`地下道・自転車通行 ${ways.length}件を表示しました` +
+      `${clamped ? `（広い表示のため中心から約${(radiusM / 1000).toFixed(1)}km）` : ""}` +
+      `${truncated ? "（多いため一部のみ）" : ""}${fromCache ? "（保存済み・通信なし）" : ""}`, 4500);
+  });
+  return ok;
+}
+
+function hideAccessWays() {
+  state.accessVisible = false;
+  accessLayer.clearLayers();
+  $("access-legend").classList.add("hidden");
+  document.querySelector('[data-chip="access"]')?.classList.remove("active");
+}
+$("access-refresh-btn").addEventListener("click", loadAccessWays);
+$("access-close-btn").addEventListener("click", hideAccessWays);
+for (const id of ["show-underpass", "show-bike-ok", "show-bike-ng", "show-bridge-ramp", "show-bridge-steps"]) {
+  $(id).addEventListener("change", renderAccessWays);
 }
 
 // ---------------- Sidewalk checks ----------------
