@@ -104,7 +104,9 @@ map.attributionControl.addAttribution(
 // Modern, pale vector basemap: OpenFreeMap Liberty recoloured toward the
 // reference photo (mint-green mountains/forest/parks, blue-grey arterials,
 // white minor streets, pale land, light-blue water, Noto Sans labels,
-// blue hexagon prefectural shields / blue national shields).
+// blue hexagon prefectural shields / blue national shields). Buildings,
+// minor streets, paths and neighbourhood labels are held back until higher
+// zooms so the map does not turn into speckles when zoomed out.
 // Leaflet still owns markers/dragging/popups; MapLibre only draws the base.
 // If WebGL / the style is unavailable, fall back to OSM Japan raster tiles.
 // (CARTO raster basemaps now require an API key, so they are not used.)
@@ -135,6 +137,16 @@ function modernizeMapStyle(style, pale = false) {
     layer.id = id;
     Object.assign(layer, changes);
     return layer;
+  };
+  // Smooth zoom interpolation from [[zoom, value], …] stops. Used for road
+  // widths / opacities so lines grow gradually instead of jumping (and so
+  // casings stay thin and pale while zoomed out).
+  const zoomStops = (stops) => ["interpolate", ["linear"], ["zoom"],
+    ...stops.flatMap(([zoom, value]) => [zoom, value])];
+  const fadeIn = (startZoom, from, to, span = 0.8) =>
+    zoomStops([[startZoom, from], [startZoom + span, to]]);
+  const delayLayer = (layer, minzoom) => {
+    layer.minzoom = Math.max(layer.minzoom || 0, minzoom);
   };
 
   // Land-use classes the stock styles do not draw (commercial / retail /
@@ -220,6 +232,21 @@ function modernizeMapStyle(style, pale = false) {
     out.layers.splice(out.layers.indexOf(shieldTemplate), 1, ...shields);
   }
 
+  // Neighbourhood labels (○○町○丁目) are dense in Japanese cities and make
+  // the map look speckled when zoomed out, so split them out of label_other
+  // and only show them once sufficiently zoomed in (see the label branch).
+  const labelOther = out.layers.find((l) => l.id === "label_other" && l.type === "symbol");
+  if (labelOther && !out.layers.some((l) => l.id === "label_neighbourhood")) {
+    const neighbourhoodClasses = ["neighbourhood", "suburb", "quarter"];
+    const neighbourhood = cloneLayer(labelOther, "label_neighbourhood", {
+      minzoom: 14.8,
+      filter: ["match", ["get", "class"], neighbourhoodClasses, true, false],
+    });
+    labelOther.filter = ["all", labelOther.filter,
+      ["match", ["get", "class"], neighbourhoodClasses, false, true]];
+    out.layers.splice(out.layers.indexOf(labelOther) + 1, 0, neighbourhood);
+  }
+
   for (const layer of out.layers) {
     const id = layer.id || "";
     // Japanese labels first. OpenFreeMap serves Noto Sans Regular / Bold /
@@ -246,6 +273,8 @@ function modernizeMapStyle(style, pale = false) {
       setPaint(layer, "fill-color", pale ? "#b7e2f5" : "#9fd8f2");
     } else if (id.startsWith("waterway") && layer.type === "line") {
       setPaint(layer, "line-color", "#7fc7e8");
+      setLayout(layer, "line-cap", "round");
+      setLayout(layer, "line-join", "round");
     } else if ((id === "park" || id.includes("wood")) && layer.type === "fill") {
       // Mountains / forest / parks: pale mint green like the reference.
       setPaint(layer, "fill-color", "#c9f2d8");
@@ -253,6 +282,8 @@ function modernizeMapStyle(style, pale = false) {
       setPaint(layer, "fill-outline-color", "#b9e8cb");
     } else if (id === "park_outline" && layer.type === "line") {
       setPaint(layer, "line-color", "#a8dfbc");
+      setLayout(layer, "line-cap", "round");
+      setLayout(layer, "line-join", "round");
     } else if ((id.includes("grass") || id.includes("cemetery") || id.includes("wetland")) && layer.type === "fill") {
       setPaint(layer, "fill-color", "#dcf6df");
       setPaint(layer, "fill-opacity", 0.95);
@@ -271,30 +302,100 @@ function modernizeMapStyle(style, pale = false) {
     } else if (id === "road_area_pattern" && layer.type === "fill") {
       setPaint(layer, "fill-color", "#ffffff");
     } else if (id.startsWith("building")) {
+      // Buildings turn into speckles at low zoom: hide them until the map
+      // is zoomed well in, then fade in a flat, outline-free pale fill as
+      // a landmark cue only.
       if (layer.type === "fill") {
-        setPaint(layer, "fill-color", "#e8e9e6");
-        setPaint(layer, "fill-outline-color", "#d5d9d7");
+        delayLayer(layer, 15.5);
+        setPaint(layer, "fill-color", "#e9eae7");
+        setPaint(layer, "fill-outline-color", "rgba(0,0,0,0)");
+        setPaint(layer, "fill-opacity", fadeIn(15.5, 0, 0.55, 1));
       } else if (layer.type === "fill-extrusion") {
-        setPaint(layer, "fill-extrusion-color", "#e3e6e3");
+        delayLayer(layer, 16.5);
+        setPaint(layer, "fill-extrusion-color", "#e6e8e5");
+        setPaint(layer, "fill-extrusion-opacity", fadeIn(16.5, 0, 0.3, 0.5));
       }
     } else if (id.startsWith("boundary") && layer.type === "line") {
       setPaint(layer, "line-color", "#b6c4ce");
+      setLayout(layer, "line-cap", "round");
+      setLayout(layer, "line-join", "round");
     } else if (layer.type === "line" &&
         (id.includes("road_") || id.includes("bridge_") || id.includes("tunnel_") ||
-         id.startsWith("highway_") || id.startsWith("railway"))) {
+         id.startsWith("highway_") || id.startsWith("railway") ||
+         id.startsWith("aeroway"))) {
+      // Round caps/joins everywhere, and hold the fine road classes back
+      // until higher zooms: at low zoom their dense white lines + casings
+      // are what made the map look rough and speckled. Widths grow by
+      // smooth zoom interpolation, and casings stay thin/pale while
+      // zoomed out (roughly Google Maps density).
+      setLayout(layer, "line-cap", "round");
+      setLayout(layer, "line-join", "round");
       const casing = id.includes("casing");
+      const subtle = id.includes("subtle");
       let color = null;
-      if (id.includes("motorway")) color = casing ? "#87a3ba" : "#a9c0d4";
-      else if (id.includes("trunk") || id.includes("primary") || id.includes("major")) {
-        color = casing ? "#8fa6ba" : id.includes("subtle") ? "#cbd9e4" : "#aec2d3";
-      } else if (id.includes("secondary") || id.includes("tertiary")) color = casing ? "#a7bccb" : "#c9d8e3";
-      else if (id.includes("link")) color = casing ? "#a7bccb" : "#dbe7f0";
-      else if (id.includes("minor") || id.includes("street")) color = casing ? "#c7d2da" : "#ffffff";
-      else if (id.includes("service") || id.includes("track")) color = casing ? "#d3dde4" : "#ffffff";
-      else if (id.includes("path") || id.includes("pedestrian")) color = "#c8d3da";
-      else if (id.includes("rail")) color = id.includes("hatching") || id.includes("dash") ? "#c3ced6" : "#8fa0ad";
-      else if (id.includes("pier")) color = "#d3dde4";
+      let minzoom = null;
+      let widths = null; // [casing stops, fill stops]
+      let casingOpacity = null;
+      let fillOpacity = null;
+      if (id.includes("path") || id.includes("pedestrian")) {
+        color = casing ? "#d7e0e6" : "#c8d3da";
+        minzoom = 14.5;
+        widths = [[[14.5, 1.3], [15, 1.7], [16, 2.5], [17, 3.8]],
+                  [[14.5, 0.7], [15, 1], [16, 1.7], [17, 2.8]]];
+        casingOpacity = fadeIn(14.5, 0.25, 0.5);
+        fillOpacity = 0.8;
+      } else if (id.includes("service") || id.includes("track")) {
+        color = casing ? "#d3dde4" : "#ffffff";
+        minzoom = 14.5;
+        widths = [[[14.5, 1.2], [15, 1.8], [16, 3], [17, 5]],
+                  [[14.5, 0.7], [15, 1.1], [16, 2.2], [17, 4]]];
+        casingOpacity = fadeIn(14.5, 0.3, 0.55);
+        fillOpacity = fadeIn(14.5, 0.75, 1);
+      } else if (id.includes("minor") || id.includes("street")) {
+        color = casing ? "#c7d2da" : "#ffffff";
+        minzoom = 13.5;
+        widths = [[[13.5, 1.4], [14, 2.4], [15, 3.8], [16, 6], [17, 9]],
+                  [[13.5, 0.8], [14, 1.5], [15, 2.8], [16, 4.8], [17, 7.5]]];
+        casingOpacity = fadeIn(13.5, 0, 0.65, 1.2);
+        fillOpacity = fadeIn(13.5, 0.55, 1, 1);
+      } else if (id.includes("link")) {
+        color = casing ? "#a7bccb" : "#dbe7f0";
+        minzoom = 12.5;
+        widths = [[[12.5, 1.6], [13, 2.2], [14, 3.2], [15, 4.6], [16, 7], [17, 10]],
+                  [[12.5, 0.8], [13, 1.3], [14, 2.2], [15, 3.5], [16, 5.7], [17, 8.5]]];
+        casingOpacity = fadeIn(12.5, 0.45, 0.75, 1.5);
+      } else if (id.includes("secondary") || id.includes("tertiary")) {
+        color = casing ? "#a7bccb" : "#c9d8e3";
+        widths = [[[9, 1.6], [11, 2.2], [13, 3.2], [14, 4.4], [15, 6.2], [16, 8.8], [17, 12.5]],
+                  [[9, 0.9], [11, 1.4], [13, 2.3], [14, 3.3], [15, 4.9], [16, 7.3], [17, 10.8]]];
+        casingOpacity = zoomStops([[9, 0.5], [14, 0.85]]);
+      } else if (id.includes("motorway")) {
+        color = casing ? "#87a3ba" : "#a9c0d4";
+        widths = [[[6, 1.2], [8, 1.9], [10, 2.8], [12, 4.3], [14, 6.8], [15, 9.2], [16, 12.5], [17, 16.5]],
+                  [[6, 0.7], [8, 1.2], [10, 2], [12, 3.3], [14, 5.4], [15, 7.6], [16, 10.7], [17, 14.5]]];
+        casingOpacity = zoomStops([[6, 0.6], [14, 0.9]]);
+      } else if (id.includes("trunk") || id.includes("primary") || id.includes("major")) {
+        color = casing ? "#8fa6ba" : subtle ? "#cbd9e4" : "#aec2d3";
+        widths = [[[8, 1.7], [10, 2.5], [12, 3.9], [14, 6.2], [15, 8.4], [16, 11.5], [17, 15.5]],
+                  [[8, 1], [10, 1.7], [12, 2.9], [14, 4.8], [15, 6.8], [16, 9.7], [17, 13.5]]];
+        casingOpacity = zoomStops([[8, 0.6], [14, 0.9]]);
+      } else if (id.includes("rail")) {
+        color = id.includes("hatching") || id.includes("dash") ? "#c3ced6" : "#8fa0ad";
+        minzoom = 12.5;
+        fillOpacity = id.includes("hatching") || id.includes("dash") ? 0.7 : 0.85;
+      } else if (id.includes("pier")) {
+        color = "#d3dde4";
+        minzoom = 15;
+      } else if (id.startsWith("aeroway")) {
+        color = "#e3e7e4";
+        minzoom = 12;
+        fillOpacity = 0.8;
+      }
       if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" ? "#d3e0ea" : color);
+      if (minzoom !== null) delayLayer(layer, minzoom);
+      if (widths) setPaint(layer, "line-width", zoomStops(widths[casing || subtle ? 0 : 1]));
+      const opacity = subtle ? 0.3 : casing ? casingOpacity : fillOpacity;
+      if (opacity !== null && opacity !== undefined) setPaint(layer, "line-opacity", opacity);
     } else if (layer.type === "symbol") {
       if (id.includes("shield")) {
         // Colours/spacing already set when the shield layers were built.
@@ -327,6 +428,18 @@ function modernizeMapStyle(style, pale = false) {
         setPaint(layer, "text-halo-width", 1.5);
         setPaint(layer, "text-halo-blur", 0.5);
       } else if (id.startsWith("label_") || id === "airport") {
+        if (id === "label_neighbourhood") {
+          // ○○町○丁目: only once zoomed in, with wide collision padding
+          // so they stay sparse instead of speckling the map.
+          layer.minzoom = 14.8;
+          setLayout(layer, "text-size", zoomStops([[14.8, 10.5], [16, 11.5], [17, 12]]));
+          setLayout(layer, "text-padding", 10);
+        } else if (id === "label_other") {
+          layer.minzoom = Math.max(layer.minzoom || 0, 11.5);
+          setLayout(layer, "text-padding", 6);
+        } else if (id === "label_village") {
+          setLayout(layer, "text-padding", 6);
+        }
         setPaint(layer, "text-color",
           id.startsWith("label_city") || id.startsWith("label_town") ? "#455a64" : "#546e7a");
         setPaint(layer, "text-halo-color", "rgba(255,255,255,.95)");
@@ -452,7 +565,11 @@ async function addVectorBaseMap(name = mapStyleName) {
   removeBaseLayer();
   baseLayer = L.maplibreGL({
     style,
-    pixelRatio: 1, // no retina rendering: keep mobile data / GPU use down
+    // Render at up to 2x device pixels: vector tiles are fetched once
+    // either way, so this costs no extra mobile data, and lines/labels
+    // stop looking rough on retina iPhones. Capped at 2 (not the full
+    // devicePixelRatio of 3) to bound GPU/battery use while navigating.
+    pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
     attributionControl: false,
   }).addTo(map);
   baseKind = "vector";
