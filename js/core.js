@@ -755,3 +755,117 @@ export async function decodeShareRoute(hash) {
     return null;
   }
 }
+
+// ---- Firebase sync merge (pure; transport lives in sync.js) ----
+// Every synced record has a stable id and an updatedAt timestamp. Deletes
+// are kept as tombstones ({id, deleted:true, updatedAt, deletedAt}) so a
+// deletion made on one device wins over an older copy still present on
+// another device, instead of the record coming back on the next sync.
+export function syncTimestampMs(record) {
+  if (!record || typeof record !== "object") return 0;
+  for (const key of ["updatedAt", "deletedAt", "savedAt", "finishedAt", "createdAt", "startedAt"]) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+    if (typeof value === "string" && value) {
+      const parsed = Date.parse(value);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 0;
+}
+
+export function normalizeSyncRecord(record) {
+  if (!record || typeof record !== "object" || !record.id) return null;
+  const ts = syncTimestampMs(record);
+  return {
+    ...record,
+    id: String(record.id),
+    // Legacy records predate updatedAt. Deriving it from savedAt /
+    // finishedAt / createdAt keeps the merge deterministic and prevents a
+    // first login from stamping every old local record as "newest".
+    updatedAt: new Date(ts || 0).toISOString(),
+    ...(record.deleted ? { deleted: true, deletedAt: record.deletedAt || new Date(ts || 0).toISOString() } : {}),
+  };
+}
+
+function cloneSyncRecord(record) {
+  return JSON.parse(JSON.stringify(record));
+}
+
+// If a very large ride/route had to be thinned to fit a Firestore
+// document, the cloud copy is marked. When that copy later wins a merge
+// (for example only its memo was edited elsewhere), keep this device's
+// fuller track/geometry instead of throwing detail away.
+function preserveFullDetail(winner, loser) {
+  if (!winner || !loser || winner.deleted || loser.deleted) return winner;
+  const out = { ...winner };
+  if (winner.cloudTrackThinned && Array.isArray(loser.track) &&
+      loser.track.length > (winner.track?.length || 0)) {
+    out.track = loser.track;
+    delete out.cloudTrackThinned;
+  }
+  if (winner.cloudGeometryThinned && Array.isArray(loser.geometry) &&
+      loser.geometry.length > (winner.geometry?.length || 0)) {
+    out.geometry = loser.geometry;
+    if (Array.isArray(loser.elevationProfile)) out.elevationProfile = loser.elevationProfile;
+    delete out.cloudGeometryThinned;
+  }
+  return out;
+}
+
+export function mergeSyncRecords(localRecords = [], remoteRecords = []) {
+  const byId = new Map();
+  const consider = (raw, source) => {
+    const record = normalizeSyncRecord(raw);
+    if (!record) return;
+    const current = byId.get(record.id);
+    if (!current) {
+      byId.set(record.id, { record, source });
+      return;
+    }
+    const currentTs = syncTimestampMs(current.record);
+    const nextTs = syncTimestampMs(record);
+    let winner;
+    let loser;
+    let winnerSource;
+    if (nextTs > currentTs) {
+      winner = record; loser = current.record; winnerSource = source;
+    } else if (nextTs < currentTs) {
+      winner = current.record; loser = record; winnerSource = current.source;
+    } else if (!!record.deleted !== !!current.record.deleted) {
+      // Same instant: a deletion wins over a live copy, so an old backup
+      // or a simultaneous sync cannot resurrect a deleted record.
+      if (record.deleted) { winner = record; loser = current.record; winnerSource = source; }
+      else { winner = current.record; loser = record; winnerSource = current.source; }
+    } else if (source === "local" && current.source !== "local") {
+      // Exact tie: prefer this device's copy. Repeated logins therefore
+      // converge without duplicates or needless rewrites, and a full
+      // local track is not replaced by a thinned cloud copy.
+      winner = record; loser = current.record; winnerSource = source;
+    } else {
+      winner = current.record; loser = record; winnerSource = current.source;
+    }
+    byId.set(record.id, { record: preserveFullDetail(winner, loser), source: winnerSource });
+  };
+  // Remote first, then local: the tie rules above make the result stable
+  // regardless of which side a record originally came from.
+  for (const record of remoteRecords || []) consider(record, "remote");
+  for (const record of localRecords || []) consider(record, "local");
+  return [...byId.values()]
+    .map(({ record }) => cloneSyncRecord(record))
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+}
+
+export function visibleSyncRecords(records = []) {
+  return (records || []).filter((record) => record && record.id && !record.deleted);
+}
+
+export function makeSyncTombstone(id, now = new Date()) {
+  const at = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
+  return { id: String(id), deleted: true, deletedAt: at, updatedAt: at };
+}
+
+export function touchSyncRecord(record, now = new Date()) {
+  const at = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
+  return { ...record, updatedAt: at };
+}

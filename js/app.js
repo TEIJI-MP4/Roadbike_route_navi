@@ -6,10 +6,11 @@ import {
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
-  encodeShareRoute, decodeShareRoute,
-} from "./core.js?v=16";
-import { db, newId, getSetting, setSetting } from "./db.js?v=16";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=16";
+  encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
+} from "./core.js?v=17";
+import { db, newId, getSetting, setSetting } from "./db.js?v=17";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=17";
+import { createSyncManager } from "./sync.js?v=17";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -47,6 +48,39 @@ function download(filename, text, type = "application/octet-stream") {
   a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+// ---------------- Firebase sync (optional, local-first) ----------------
+const syncManager = createSyncManager({
+  toast,
+  onState: renderSyncState,
+  onDataChanged: async () => {
+    state.checks = visibleSyncRecords(await db.all("checks"));
+    renderChecks();
+    await renderSavedRoutes();
+    await renderHistory();
+  },
+});
+
+function renderSyncState(syncState) {
+  const account = $("sync-account");
+  const status = $("sync-status");
+  if (!account || !status) return;
+  const user = syncState.user;
+  account.textContent = user
+    ? `ログイン中: ${user.displayName || user.email || "Googleアカウント"}${user.displayName && user.email ? `（${user.email}）` : ""}`
+    : "未ログイン";
+  const last = syncState.lastSyncAt
+    ? ` 最終同期: ${new Date(syncState.lastSyncAt).toLocaleString("ja-JP")}`
+    : "";
+  status.textContent = `${syncState.message}${last}`;
+  $("sync-login-btn").classList.toggle("hidden", !!user);
+  $("sync-login-btn").disabled = syncState.status === "loading";
+  $("sync-now-btn").classList.toggle("hidden", !user);
+  $("sync-now-btn").disabled = syncState.status === "syncing" || syncState.status === "loading";
+  $("sync-now-btn").textContent = syncState.status === "error" || syncState.status === "pending"
+    ? "同期を再試行" : "今すぐ同期";
+  $("sync-logout-btn").classList.toggle("hidden", !user);
 }
 
 // ---------------- State ----------------
@@ -1023,8 +1057,10 @@ map.on("click", async (e) => {
   }
   if (state.mode === "check") {
     if (!inTargetBbox(point)) { toast("対象範囲は岐阜県・愛知県です"); return; }
-    const check = { id: newId("check"), ...point, status: "unknown", memo: "", createdAt: new Date().toISOString() };
+    const now = new Date().toISOString();
+    const check = { id: newId("check"), ...point, status: "unknown", memo: "", createdAt: now, updatedAt: now };
     await db.put("checks", check);
+    syncManager.markDirty();
     state.checks.push(check);
     renderChecks();
     toast("歩道チェック地点を追加しました");
@@ -1531,17 +1567,22 @@ function renderChecks() {
   $("check-list").querySelectorAll("[data-check-status]").forEach((sel) => sel.addEventListener("change", async () => {
     const check = state.checks.find((c) => c.id === sel.dataset.checkStatus);
     check.status = sel.value;
+    Object.assign(check, touchSyncRecord(check));
     await db.put("checks", check);
+    syncManager.markDirty();
     renderChecks();
   }));
   $("check-list").querySelectorAll("[data-check-memo]").forEach((input) => input.addEventListener("change", async () => {
     const check = state.checks.find((c) => c.id === input.dataset.checkMemo);
     check.memo = input.value;
+    Object.assign(check, touchSyncRecord(check));
     await db.put("checks", check);
+    syncManager.markDirty();
     toast("メモを保存しました");
   }));
   $("check-list").querySelectorAll("[data-delete-check]").forEach((b) => b.addEventListener("click", async () => {
-    await db.remove("checks", b.dataset.deleteCheck);
+    await db.put("checks", makeSyncTombstone(b.dataset.deleteCheck));
+    syncManager.markDirty();
     state.checks = state.checks.filter((c) => c.id !== b.dataset.deleteCheck);
     renderChecks();
   }));
@@ -1553,7 +1594,7 @@ function renderChecks() {
 
 // ---------------- Saved routes / GPX ----------------
 async function renderSavedRoutes() {
-  const routes = (await db.all("routes")).sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
+  const routes = visibleSyncRecords(await db.all("routes")).sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
   $("saved-routes").innerHTML = routes.length
     ? routes.map((r) => `
       <li><div class="row">
@@ -1596,7 +1637,8 @@ async function renderSavedRoutes() {
     if (r) download(`${r.name || "route"}.gpx`, toGpx({ name: r.name, points: r.geometry?.length ? r.geometry : r.waypoints }), "application/gpx+xml");
   }));
   $("saved-routes").querySelectorAll("[data-delete-route]").forEach((b) => b.addEventListener("click", async () => {
-    await db.remove("routes", b.dataset.deleteRoute);
+    await db.put("routes", makeSyncTombstone(b.dataset.deleteRoute));
+    syncManager.markDirty();
     renderSavedRoutes();
   }));
 }
@@ -1634,18 +1676,23 @@ function closeSaveModal() { $("save-modal").classList.add("hidden"); }
 async function saveCurrentRoute(name) {
   const gainM = state.elevationProfile
     ? Math.round(elevationGainLoss(state.elevationProfile.map((p) => p.ele)).gain) : null;
+  const now = new Date().toISOString();
   await db.put("routes", {
     id: newId("route"), name,
     waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
     distanceM: state.distanceM, durationS: state.durationS, gainM,
     elevationProfile: state.elevationProfile, style: $("route-style").value,
     avgSpeedKmh: state.avgSpeedKmh,
-    savedAt: new Date().toISOString(),
+    savedAt: now,
+    updatedAt: now,
   });
+  syncManager.markDirty();
   state.routeName = name;
   $("route-name").value = name;
   renderSavedRoutes();
-  toast(`「${name}」を端末に保存しました`);
+  toast(syncManager.getState().user
+    ? `「${name}」を保存しました（自動同期します）`
+    : `「${name}」を端末に保存しました`);
 }
 
 $("save-route-open-btn").addEventListener("click", openSaveModal);
@@ -2017,11 +2064,13 @@ $("nav-finish").addEventListener("click", async () => {
     plannedDistanceM: Math.round(state.distanceM || 0),
     memo: "",
     track,
+    updatedAt: new Date().toISOString(),
   };
   if (ride.distanceM < 20 && ride.elapsedMs < 30000) {
     toast("短すぎるため履歴に保存しませんでした");
   } else {
     await db.put("rides", ride);
+    syncManager.markDirty();
     toast(`保存しました: ${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h`);
   }
   nav.speedKmh = 0;
@@ -2030,7 +2079,7 @@ $("nav-finish").addEventListener("click", async () => {
 
 // ---------------- History ----------------
 async function renderHistory() {
-  const rides = (await db.all("rides")).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
+  const rides = visibleSyncRecords(await db.all("rides")).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
   const { total, months } = summarizeRides(rides);
   const thisMonth = months.find((m) => m.month === new Date().toISOString().slice(0, 7));
   $("history-summary").innerHTML = `
@@ -2059,7 +2108,8 @@ async function renderHistory() {
     if (ride) download(`ride-${ride.startedAt.slice(0, 10)}.gpx`, toGpx({ name: ride.routeName || "ライド", points: ride.track || [], track: true }), "application/gpx+xml");
   }));
   $("ride-list").querySelectorAll("[data-ride-delete]").forEach((b) => b.addEventListener("click", async () => {
-    await db.remove("rides", b.dataset.rideDelete);
+    await db.put("rides", makeSyncTombstone(b.dataset.rideDelete));
+    syncManager.markDirty();
     $("ride-detail").classList.add("hidden");
     renderHistory();
   }));
@@ -2096,7 +2146,9 @@ function renderRideDetail(ride) {
   }
   $("ride-memo-save").addEventListener("click", async () => {
     ride.memo = $("ride-memo").value;
+    Object.assign(ride, touchSyncRecord(ride));
     await db.put("rides", ride);
+    syncManager.markDirty();
     toast("メモを保存しました");
   });
   box.scrollIntoView({ behavior: "smooth" });
@@ -2151,9 +2203,12 @@ $("import-json").addEventListener("change", async (e) => {
   try {
     const data = JSON.parse(await file.text());
     for (const store of ["routes", "rides", "checks"]) {
-      for (const row of data[store] || []) if (row && row.id) await db.put(store, row);
+      const imported = (data[store] || []).filter((row) => row && row.id);
+      const merged = mergeSyncRecords(await db.all(store), imported);
+      for (const row of merged) await db.put(store, row);
     }
-    state.checks = await db.all("checks");
+    syncManager.markDirty();
+    state.checks = visibleSyncRecords(await db.all("checks"));
     renderChecks();
     renderSavedRoutes();
     renderHistory();
@@ -2208,6 +2263,10 @@ $("data-saver").addEventListener("change", async (e) => {
   toast(state.dataSaver ? "データ節約モード ON" : "データ節約モード OFF");
 });
 
+$("sync-login-btn").addEventListener("click", () => { void syncManager.login().catch(() => {}); });
+$("sync-now-btn").addEventListener("click", () => { void syncManager.syncNow(); });
+$("sync-logout-btn").addEventListener("click", () => { void syncManager.logout(); });
+
 $("clear-cache-btn").addEventListener("click", async () => {
   await db.clear("apiCache");
   toast("検索・ルート・標高などの取得キャッシュを消しました");
@@ -2229,13 +2288,14 @@ async function init() {
   state.dataSaver = await getSetting("dataSaver", true);
   $("data-saver").checked = state.dataSaver;
   applyDataSaver();
-  state.checks = await db.all("checks");
+  state.checks = visibleSyncRecords(await db.all("checks"));
   renderWaypoints();
   renderChecks();
   renderSavedRoutes();
   renderHistory();
   updateNavDisplay();
   updateNetIndicator();
+  void syncManager.init();
   await checkShareHash();
   if ("serviceWorker" in navigator) {
     // Force an update check on every launch (bypassing the HTTP cache for

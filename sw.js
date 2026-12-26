@@ -1,17 +1,18 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v16";
+const SHELL_CACHE = "shell-v17";
 const TILE_CACHE = "tiles-v6";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
   "./",
   "./index.html",
-  "./css/styles.css?v=16",
-  "./js/app.js?v=16",
-  "./js/core.js?v=16",
-  "./js/db.js?v=16",
-  "./js/api.js?v=16",
+  "./css/styles.css?v=17",
+  "./js/app.js?v=17",
+  "./js/core.js?v=17",
+  "./js/db.js?v=17",
+  "./js/api.js?v=17",
+  "./js/sync.js?v=17",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -52,6 +53,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return; // API POSTs (Overpass) go to network; app caches results in IndexedDB.
 
+  // Firebase Auth/Firestore and its SDK are never cached by this worker:
+  // credentials, tokens and synced personal data must not enter Cache
+  // Storage. The SDK is also loaded only when sync is used.
+  if (url.hostname === "www.gstatic.com" ||
+      url.hostname.endsWith(".googleapis.com") ||
+      url.hostname.endsWith(".firebaseapp.com") ||
+      url.hostname.endsWith(".firebaseio.com")) {
+    return;
+  }
+
   // Map tiles / vector assets: only what was viewed. Tiles, glyphs and
   // sprites are immutable -> cache-first. The style JSON and TileJSON are
   // unversioned and change upstream -> network-first (cache as offline
@@ -86,7 +97,7 @@ self.addEventListener("fetch", (event) => {
   if (isShell || isCdn) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
-        // Exact-URL match only: "?v=16" assets must never be answered with a
+        // Exact-URL match only: "?v=17" assets must never be answered with a
         // cached unversioned (old) file. Versioned assets and the pinned
         // CDN files are immutable -> cache-first. The HTML shell and other
         // unversioned files are network-first with cache only as an

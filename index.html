@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=16">
+<link rel="stylesheet" href="css/styles.css?v=17">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v16</span>
+  <span class="version-badge" title="アプリのバージョン">v17</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -193,11 +193,22 @@
       <button id="export-json-btn" class="btn">全データをJSON書き出し</button>
       <label class="btn file-btn">JSON読み込み<input id="import-json" type="file" accept=".json,application/json" hidden></label>
     </div>
-    <p class="note">履歴はこの端末のブラウザ内にだけ保存されます。ブラウザのデータを消すと履歴も消えるので、大事な記録はJSONで書き出して保管してください。</p>
+    <p class="note">履歴はこの端末のブラウザ内に保存されます。設定タブでGoogleログインして同期すると他の端末にも揃いますが、大事な記録はJSONでも書き出して保管してください。</p>
   </section>
 
   <!-- ===== Settings ===== -->
   <section id="tab-settings" class="panel">
+    <h2>Googleログインで自動同期</h2>
+    <div class="sync-card">
+      <p id="sync-account" class="sync-account">未ログイン</p>
+      <p id="sync-status" class="note" role="status">未ログインです。ログインしなくても全機能を使えます。</p>
+      <div class="toolbar">
+        <button id="sync-login-btn" class="btn primary">Googleでログインして自動同期</button>
+        <button id="sync-now-btn" class="btn hidden">今すぐ同期</button>
+        <button id="sync-logout-btn" class="btn hidden">ログアウト</button>
+      </div>
+      <p class="note">同期対象は保存ルート・走行履歴・歩道チェックです。クラウド側はログインした本人だけが読み書きできる設定です。オフライン中の変更は端末内に保存され、オンラインに戻ったら同期します。ログアウトしても端末内のデータは消えません。</p>
+    </div>
     <label class="setting-row">
       <span>データ節約モード（推奨）<br><small>取得結果を積極的に再利用します（地図の拡大は最大19まで使えます）</small></span>
       <input type="checkbox" id="data-saver" checked>
@@ -206,7 +217,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v16</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v17</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -214,14 +225,15 @@
     </div>
     <h2>パソコンとスマホでルートを開く（端末間の移行）</h2>
     <ul class="note-list">
-      <li><strong>共有リンク（おすすめ）</strong>: ルート作成タブの「リンクをコピー」（作成中のルート）や、保存したルート一覧の「リンクをコピー」で作ったリンクを、もう一方の端末で開くとそのルートが表示されます。開いた端末で「この端末に保存」すれば、その端末の保存一覧にも入ります。アカウントは不要で、ルートはサーバーに保存されません（リンク自体に埋め込まれています）。ただしリンクを知っている人は誰でも見られるので、自宅近くが分かるルートの送り先には注意してください。</li>
-      <li><strong>全データのJSON</strong>: 保存ルート・走行履歴・歩道チェックをまとめて移したいときは、履歴タブの「全データをJSON書き出し」でファイルを作り、もう一方の端末の履歴タブで「JSON読み込み」をしてください。同じデータは上書きされ、新しいデータが追加されます。機種変更やバックアップにも使えます。</li>
+      <li><strong>Googleログインで自動同期</strong>: 上のボタンから同じGoogleアカウントでログインすると、保存ルート・走行履歴・歩道チェックがパソコンとスマホで自動的に揃います。初回ログイン時は端末内の既存データとクラウドのデータを合わせます。削除も他の端末へ伝わります。</li>
+      <li><strong>共有リンク</strong>: ルート作成タブの「リンクをコピー」（作成中のルート）や、保存したルート一覧の「リンクをコピー」で作ったリンクを、もう一方の端末で開くとそのルートが表示されます。開いた端末で「この端末に保存」すれば、その端末の保存一覧にも入ります。アカウントは不要で、ルートはサーバーに保存されません（リンク自体に埋め込まれています）。ただしリンクを知っている人は誰でも見られるので、自宅近くが分かるルートの送り先には注意してください。</li>
+      <li><strong>全データのJSON</strong>: 保存ルート・走行履歴・歩道チェックをまとめて移したいときは、履歴タブの「全データをJSON書き出し」でファイルを作り、もう一方の端末の履歴タブで「JSON読み込み」をしてください。同じIDのデータは更新時刻が新しい方が残り、新しいデータが追加されます。機種変更やバックアップにも使えます。</li>
     </ul>
     <h2>データ消費について</h2>
     <ul class="note-list">
       <li>地図は表示した範囲だけ読み込み、見たタイルは端末に保存して再表示時に通信しません。岐阜・愛知全体の事前ダウンロードはしません（地図提供元の規約のため）。</li>
       <li>場所検索・ルート計算・標高・コンビニ／トイレはボタン操作時のみ通信し、結果を保存して再利用します。</li>
-      <li>ナビ中のGPS計測と履歴保存は端末内だけで完結し、定期送信はありません。</li>
+      <li>ナビ中のGPS計測と履歴保存は端末内で完結します。Googleログイン同期を使っている場合だけ、保存ルート・走行履歴・歩道チェックの変更分がFirebaseへ送られます。Firebaseのプログラムは、ログインを使うとき／前回のログインを復元するときだけ読み込みます。</li>
       <li>ストリートビューはタップしたときだけGoogleマップを開きます（その分は通信します）。</li>
       <li>出発前にWi-Fiでルート作成と周辺表示を済ませておくと、走行中の通信をほぼゼロにできます。</li>
     </ul>
@@ -239,7 +251,7 @@
       <button id="save-modal-cancel" class="btn">キャンセル</button>
       <button id="save-modal-confirm" class="btn primary big">保存する</button>
     </div>
-    <p class="note">保存先はこの端末の中だけです。保存したルートは下の一覧から開けます。</p>
+    <p class="note">保存先はこの端末の中です。設定タブでGoogleログインして同期すると、パソコンとスマホでも同じ保存ルートを開けます。</p>
   </div>
 </div>
 
@@ -287,6 +299,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=16"></script>
+<script type="module" src="js/app.js?v=17"></script>
 </body>
 </html>
