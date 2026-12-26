@@ -131,7 +131,7 @@ npm test
 
 | 用途 | サービス | メモ |
 | --- | --- | --- |
-| 地図 | OpenFreeMap Liberty（OpenFreeMap © OpenMapTiles Data from OpenStreetMap、ODbL）を淡色・青灰色に調整し、MapLibre GLで表示。レイヤーボタンで標準→淡色（Positron）→ラスタの順に手動切替可。ベクター地図が7秒以内に描画完了しない場合（スタイルエラー・WebGL不可・タイル未着）はOpenStreetMap Japanラスタへ自動フォールバックし、画面にその旨を表示します（© OpenStreetMap contributors） | APIキー不要。表示した範囲のベクタータイル等だけ取得し端末にキャッシュ（最大400件）。スタイルJSONはネットワーク優先で取得し、古いスタイルが残らないようにしています。Retina描画はせず、一括取得・プリフェッチはしません |
+| 地図 | OpenFreeMap Liberty（OpenFreeMap © OpenMapTiles Data from OpenStreetMap、ODbL）を、山林・森林・公園は淡いミントグリーン、幹線道路は青灰色、細街路は白、水域は明るい水色になるよう調整し、MapLibre GLで表示。地名・施設名・道路名・鉄道名ラベルはNoto Sans（OpenFreeMap配信のglyphs）で青みグレー＋白ハロー表示し、道路番号は県道=青い六角形・国道=青い角丸・高速=緑の標識（白縁・白数字）で表示します。アプリUIの文字はiPhone標準書体（-apple-system / Hiragino Sans）です。レイヤーボタンで標準→淡色（Positron）→ラスタの順に手動切替可。ベクター地図が7秒以内に描画完了しない場合（スタイルエラー・WebGL不可・タイル未着）はOpenStreetMap Japanラスタへ自動フォールバックし、画面にその旨を表示します（© OpenStreetMap contributors） | APIキー不要。表示した範囲のベクタータイル等だけ取得し端末にキャッシュ（最大400件）。スタイルJSONはネットワーク優先で取得し、古いスタイルが残らないようにしています。Retina描画はせず、一括取得・プリフェッチはしません |
 | 場所検索 | Nominatim | 利用ポリシーに従い約1回/秒以下に制限し、結果をキャッシュ。検索結果は岐阜県・愛知県のみ表示 |
 | 自転車ルート計算・道へのスナップ | FOSSGIS OSRM（routed-bike） | 公開デモサーバー。妥当な非商用利用が前提。全通信にタイムアウト付き |
 | コンビニ・トイレ | Overpass API | ボタン操作時のみ、結果をキャッシュ |

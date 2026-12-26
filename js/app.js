@@ -102,8 +102,9 @@ map.attributionControl.addAttribution(
   'Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>');
 
 // Modern, pale vector basemap: OpenFreeMap Liberty recoloured toward the
-// reference photo (blue-grey arterials, white minor streets, pale land,
-// light-blue water, soft-green parks, colourful POIs, road shields).
+// reference photo (mint-green mountains/forest/parks, blue-grey arterials,
+// white minor streets, pale land, light-blue water, Noto Sans labels,
+// blue hexagon prefectural shields / blue national shields).
 // Leaflet still owns markers/dragging/popups; MapLibre only draws the base.
 // If WebGL / the style is unavailable, fall back to OSM Japan raster tiles.
 // (CARTO raster basemaps now require an API key, so they are not used.)
@@ -118,74 +119,262 @@ const mapStyleCache = new Map();
 function modernizeMapStyle(style, pale = false) {
   const out = JSON.parse(JSON.stringify(style));
   delete out.sources?.ne2_shaded;
-  out.layers = (out.layers || []).filter((layer) => layer.id !== "natural_earth");
+  out.layers = (out.layers || []).filter((layer) => layer.id !== "natural_earth" &&
+    layer.id !== "highway-shield-us-interstate" && layer.id !== "road_shield_us");
   const setPaint = (layer, key, value) => {
     layer.paint = layer.paint || {};
     layer.paint[key] = value;
   };
+  const setLayout = (layer, key, value) => {
+    layer.layout = layer.layout || {};
+    layer.layout[key] = value;
+  };
+  const cloneLayer = (template, id, changes = {}) => {
+    if (!template) return null;
+    const layer = JSON.parse(JSON.stringify(template));
+    layer.id = id;
+    Object.assign(layer, changes);
+    return layer;
+  };
+
+  // Land-use classes the stock styles do not draw (commercial / retail /
+  // industrial / farmland …), cloned from the residential fill so the
+  // source and geometry filter stay valid for both Liberty and Positron.
+  const residential = out.layers.find((l) => l.id === "landuse_residential" && l.type === "fill");
+  if (residential) {
+    const extras = [
+      ["landuse_commercial", "landuse", ["commercial", "retail"], "#fdf6df"],
+      ["landuse_industrial", "landuse", ["industrial", "railway", "construction"], "#f2efe6"],
+      ["landcover_farmland", "landcover", ["farmland"], "#fbf3d9"],
+    ].map(([id, sourceLayer, classes, color]) => {
+      const layer = cloneLayer(residential, id, {
+        "source-layer": sourceLayer,
+        filter: ["all",
+          ["match", ["geometry-type"], ["MultiPolygon", "Polygon"], true, false],
+          ["match", ["get", "class"], classes, true, false]],
+        paint: { "fill-color": color, "fill-opacity": 0.9 },
+      });
+      delete layer.minzoom;
+      return layer;
+    }).filter(Boolean);
+    out.layers.splice(out.layers.indexOf(residential) + 1, 0, ...extras);
+  }
+
+  // Railway line names along the line (e.g. 名鉄小牧線 in the reference),
+  // cloned from the major-road name layer.
+  const majorName = out.layers.find((l) => l.id === "highway-name-major" && l.type === "symbol");
+  if (majorName && !out.layers.some((l) => l.id === "railway-name")) {
+    const railway = cloneLayer(majorName, "railway-name", {
+      minzoom: 11.5,
+      filter: ["all",
+        ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+        ["match", ["get", "class"], ["rail", "transit"], true, false]],
+    });
+    out.layers.splice(out.layers.indexOf(majorName), 0, railway);
+  }
+
+  // Road-number shields split by network so they can be drawn like the
+  // reference: prefectural = blue hexagon, national = blue rounded plate,
+  // expressway = green plate. The plate images are generated locally and
+  // registered through styleimagemissing (see addVectorBaseMap), because
+  // the stock sprite shields are white/grey. Municipal refs are hidden.
+  const shieldTemplate = out.layers.find((l) => l.id === "highway-shield-non-us" && l.type === "symbol");
+  if (shieldTemplate) {
+    const network = ["coalesce", ["get", "route_1_network"], ""];
+    const isNational = ["any",
+      ["==", network, "JP:national"],
+      ["in", "国道", ["coalesce", ["get", "name"], ""]]];
+    const isExpressway = ["any",
+      ["==", ["get", "class"], "motorway"],
+      [">=", ["index-of", "expressway", network], 0],
+      ["==", ["slice", ["coalesce", ["get", "ref"], ""], 0, 1], "E"]];
+    const shieldLayer = (id, iconPrefix, minzoom, condition) => {
+      const layer = cloneLayer(shieldTemplate, id, { minzoom });
+      layer.filter = ["all",
+        ["<=", ["get", "ref_length"], 6],
+        ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
+        condition];
+      setLayout(layer, "icon-image", ["concat", iconPrefix, ["to-string", ["get", "ref_length"]]]);
+      setLayout(layer, "symbol-placement", ["step", ["zoom"], "point", 11, "line"]);
+      setLayout(layer, "symbol-spacing", 300);
+      setLayout(layer, "text-font", ["Noto Sans Bold"]);
+      setLayout(layer, "text-size", ["interpolate", ["linear"], ["zoom"], 10, 10, 14, 11.5]);
+      setLayout(layer, "text-padding", 2);
+      setLayout(layer, "icon-padding", 2);
+      setPaint(layer, "text-color", "#ffffff");
+      setPaint(layer, "text-halo-color", "rgba(255,255,255,0)");
+      setPaint(layer, "text-halo-width", 0);
+      return layer;
+    };
+    const shields = [
+      shieldLayer("jp-shield-prefectural", "jp-pref-shield-", 10, ["all",
+        ["!", isNational], ["!", isExpressway],
+        ["match", ["get", "class"], ["primary", "secondary", "tertiary", "trunk"], true, false],
+        ["any",
+          ["==", ["index-of", "JP:prefectural", network], 0],
+          ["<=", ["get", "ref_length"], 3]]]),
+      shieldLayer("jp-shield-national", "jp-national-shield-", 10,
+        ["all", isNational, ["!", isExpressway]]),
+      shieldLayer("jp-shield-expressway", "jp-expressway-shield-", 8, isExpressway),
+    ];
+    out.layers.splice(out.layers.indexOf(shieldTemplate), 1, ...shields);
+  }
+
   for (const layer of out.layers) {
     const id = layer.id || "";
-    // Japanese labels first where the style carries a name expression.
+    // Japanese labels first. OpenFreeMap serves Noto Sans Regular / Bold /
+    // Italic glyphs (verified incl. Japanese ranges); the reference uses a
+    // clean gothic, so drop the italic faces for place/POI/water labels.
     const textField = layer.layout?.["text-field"];
     if (textField && JSON.stringify(textField).includes('"name"') && !id.includes("shield")) {
       layer.layout["text-field"] = ["coalesce", ["get", "name:ja"], ["get", "name"], ["get", "name_en"]];
     }
+    if (layer.type === "symbol" && textField) {
+      const bold = id.includes("shield") || id === "label_city_capital" || id.startsWith("label_country");
+      setLayout(layer, "text-font", [bold ? "Noto Sans Bold" : "Noto Sans Regular"]);
+      delete layer.layout["text-transform"];
+      if (layer.layout["text-letter-spacing"] !== undefined) {
+        setLayout(layer, "text-letter-spacing", id.includes("water") ? 0.08 : 0.01);
+      }
+    }
     // NOTE: guard every paint property by layer type. Setting e.g.
     // line-color on the symbol layer "waterway_line_label" makes MapLibre
     // reject the whole style and the map renders blank.
-    if (id === "background" && layer.type === "background") setPaint(layer, "background-color", pale ? "#f7f9fa" : "#f2f3f5");
-    else if (id === "water" && layer.type === "fill") setPaint(layer, "fill-color", pale ? "#c7e6f5" : "#aadcf5");
-    else if (id.startsWith("waterway") && layer.type === "line") setPaint(layer, "line-color", "#8fcbe8");
-    else if (id === "park" && layer.type === "fill") { setPaint(layer, "fill-color", "#c9e7c0"); setPaint(layer, "fill-opacity", 0.75); }
-    else if (id.includes("wood") || id.includes("grass") || id.includes("cemetery") || id.includes("pitch") || id.includes("track")) {
-      if (layer.type === "fill") setPaint(layer, "fill-color", "#d9efcf");
-    } else if (id.includes("residential") && layer.type === "fill") setPaint(layer, "fill-color", pale ? "#f5f5f2" : "#f5f1e8");
-    else if (id.includes("hospital") && layer.type === "fill") setPaint(layer, "fill-color", "#fde7ef");
-    else if (id.includes("school") && layer.type === "fill") setPaint(layer, "fill-color", "#eef3d8");
-    else if (id.startsWith("building")) {
+    if (id === "background" && layer.type === "background") {
+      setPaint(layer, "background-color", pale ? "#f7f7f4" : "#f4f4f1");
+    } else if (id === "water" && layer.type === "fill") {
+      setPaint(layer, "fill-color", pale ? "#b7e2f5" : "#9fd8f2");
+    } else if (id.startsWith("waterway") && layer.type === "line") {
+      setPaint(layer, "line-color", "#7fc7e8");
+    } else if ((id === "park" || id.includes("wood")) && layer.type === "fill") {
+      // Mountains / forest / parks: pale mint green like the reference.
+      setPaint(layer, "fill-color", "#c9f2d8");
+      setPaint(layer, "fill-opacity", 1);
+      setPaint(layer, "fill-outline-color", "#b9e8cb");
+    } else if (id === "park_outline" && layer.type === "line") {
+      setPaint(layer, "line-color", "#a8dfbc");
+    } else if ((id.includes("grass") || id.includes("cemetery") || id.includes("wetland")) && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#dcf6df");
+      setPaint(layer, "fill-opacity", 0.95);
+    } else if ((id.includes("pitch") || id.includes("landuse_track")) && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#c9f2d8");
+    } else if (id.includes("sand") && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#f7efcf");
+    } else if (id.includes("residential") && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#f1f1ee");
+    } else if (id.includes("hospital") && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#fdeef2");
+    } else if (id.includes("school") && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#f7f3d9");
+    } else if (id.startsWith("aeroway") && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#eef0ee");
+    } else if (id === "road_area_pattern" && layer.type === "fill") {
+      setPaint(layer, "fill-color", "#ffffff");
+    } else if (id.startsWith("building")) {
       if (layer.type === "fill") {
-        setPaint(layer, "fill-color", pale ? "#eceff1" : "#e9e7e1");
-        setPaint(layer, "fill-outline-color", "#d8dde0");
+        setPaint(layer, "fill-color", "#e8e9e6");
+        setPaint(layer, "fill-outline-color", "#d5d9d7");
+      } else if (layer.type === "fill-extrusion") {
+        setPaint(layer, "fill-extrusion-color", "#e3e6e3");
       }
-    } else if (layer.type === "line" && (id.includes("road_") || id.includes("bridge_") || id.includes("tunnel_"))) {
+    } else if (id.startsWith("boundary") && layer.type === "line") {
+      setPaint(layer, "line-color", "#b6c4ce");
+    } else if (layer.type === "line" &&
+        (id.includes("road_") || id.includes("bridge_") || id.includes("tunnel_") ||
+         id.startsWith("highway_") || id.startsWith("railway"))) {
       const casing = id.includes("casing");
       let color = null;
-      if (id.includes("motorway")) color = casing ? "#5f829e" : "#7fa3bc";
-      else if (id.includes("trunk") || id.includes("primary")) color = casing ? "#6f8da6" : "#93aec4";
-      else if (id.includes("secondary") || id.includes("tertiary")) color = casing ? "#93aec4" : "#c3d3e0";
-      else if (id.includes("link")) color = casing ? "#93aec4" : "#d7e3ee";
-      else if (id.includes("minor") || id.includes("street")) color = casing ? "#d4dde3" : "#ffffff";
-      else if (id.includes("service") || id.includes("track")) color = casing ? "#dde3e7" : "#ffffff";
-      else if (id.includes("path") || id.includes("pedestrian")) color = "#cbd5dc";
-      else if (id.includes("rail")) color = "#9aa7b1";
-      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" ? "#cfdde8" : color);
+      if (id.includes("motorway")) color = casing ? "#87a3ba" : "#a9c0d4";
+      else if (id.includes("trunk") || id.includes("primary") || id.includes("major")) {
+        color = casing ? "#8fa6ba" : id.includes("subtle") ? "#cbd9e4" : "#aec2d3";
+      } else if (id.includes("secondary") || id.includes("tertiary")) color = casing ? "#a7bccb" : "#c9d8e3";
+      else if (id.includes("link")) color = casing ? "#a7bccb" : "#dbe7f0";
+      else if (id.includes("minor") || id.includes("street")) color = casing ? "#c7d2da" : "#ffffff";
+      else if (id.includes("service") || id.includes("track")) color = casing ? "#d3dde4" : "#ffffff";
+      else if (id.includes("path") || id.includes("pedestrian")) color = "#c8d3da";
+      else if (id.includes("rail")) color = id.includes("hatching") || id.includes("dash") ? "#c3ced6" : "#8fa0ad";
+      else if (id.includes("pier")) color = "#d3dde4";
+      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" ? "#d3e0ea" : color);
     } else if (layer.type === "symbol") {
       if (id.includes("shield")) {
-        layer.minzoom = Math.min(layer.minzoom ?? 8, 8);
-        layer.layout = layer.layout || {};
-        layer.layout["symbol-spacing"] = 170;
-        layer.layout["text-size"] = 10.5;
-        setPaint(layer, "text-color", "#37474f");
+        // Colours/spacing already set when the shield layers were built.
+      } else if (id.startsWith("highway-name") || id === "railway-name") {
+        const major = id === "highway-name-major" || id === "railway-name";
+        layer.minzoom = id === "highway-name-major" ? 11.5
+          : id === "railway-name" ? 11.5
+          : id === "highway-name-minor" ? 14.5 : 15.5;
+        setLayout(layer, "symbol-placement", "line");
+        setLayout(layer, "symbol-spacing", major ? 340 : 280);
+        setLayout(layer, "text-rotation-alignment", "map");
+        setLayout(layer, "text-size",
+          ["interpolate", ["linear"], ["zoom"], 11, 11, 14, 12.5, 16, 13.5]);
+        setLayout(layer, "text-padding", 2);
+        setPaint(layer, "text-color", id === "railway-name" ? "#546e7a" : "#5b6b76");
         setPaint(layer, "text-halo-color", "#ffffff");
-        setPaint(layer, "text-halo-width", 1.2);
-      } else if (id.includes("highway-name")) {
-        setPaint(layer, "text-color", "#546e7a");
-        setPaint(layer, "text-halo-color", "#ffffff");
-        setPaint(layer, "text-halo-width", 1.4);
+        setPaint(layer, "text-halo-width", 1.6);
+        setPaint(layer, "text-halo-blur", 0.5);
       } else if (id.includes("water")) {
-        setPaint(layer, "text-color", "#4a90b8");
-      } else if (id.includes("park")) {
-        setPaint(layer, "text-color", "#4c8c64");
-      } else if (!id.includes("poi")) {
+        setPaint(layer, "text-color", "#5b9bc4");
+        setPaint(layer, "text-halo-color", "rgba(255,255,255,.85)");
+        setPaint(layer, "text-halo-width", 1.4);
+      } else if (id.startsWith("poi")) {
+        if (id === "poi_r1") layer.minzoom = 14;
+        if (id === "poi_r7") layer.minzoom = 15;
+        if (id === "poi_r20") layer.minzoom = 16.5;
+        setLayout(layer, "text-size", 12.5);
+        setPaint(layer, "text-color", id === "poi_transit" ? "#46657a" : "#5f6b73");
+        setPaint(layer, "text-halo-color", "#ffffff");
+        setPaint(layer, "text-halo-width", 1.5);
+        setPaint(layer, "text-halo-blur", 0.5);
+      } else if (id.startsWith("label_") || id === "airport") {
+        setPaint(layer, "text-color",
+          id.startsWith("label_city") || id.startsWith("label_town") ? "#455a64" : "#546e7a");
+        setPaint(layer, "text-halo-color", "rgba(255,255,255,.95)");
+        setPaint(layer, "text-halo-width", 1.6);
+        setPaint(layer, "text-halo-blur", 0.5);
+      } else if (!id.includes("arrow")) {
         setPaint(layer, "text-color", "#5f6b73");
         setPaint(layer, "text-halo-color", "rgba(255,255,255,.92)");
-        setPaint(layer, "text-halo-width", 1.3);
+        setPaint(layer, "text-halo-width", 1.4);
       }
     }
   }
   return out;
 }
 
+// Locally drawn road-shield plates (blue hexagon / blue rounded / green
+// rounded, each with a white edge), registered on demand when MapLibre
+// asks for a jp-*-shield-N image that is not in the sprite.
+function drawShieldImage(kind, refLength) {
+  const scale = 2;
+  const width = [22, 28, 34, 40, 46, 52][Math.min(Math.max(refLength, 1), 6) - 1];
+  const height = 24;
+  const canvas = document.createElement("canvas");
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(scale, scale);
+  const plate = (inset, fill) => {
+    ctx.beginPath();
+    if (kind === "pref") {
+      const x = inset, y = inset, w = width - inset * 2, h = height - inset * 2, cut = 7;
+      ctx.moveTo(x + cut, y);
+      ctx.lineTo(x + w - cut, y);
+      ctx.lineTo(x + w, y + h / 2);
+      ctx.lineTo(x + w - cut, y + h);
+      ctx.lineTo(x + cut, y + h);
+      ctx.lineTo(x, y + h / 2);
+      ctx.closePath();
+    } else {
+      ctx.roundRect(inset, inset, width - inset * 2, height - inset * 2, 5);
+    }
+    ctx.fillStyle = fill;
+    ctx.fill();
+  };
+  plate(0, "#ffffff");
+  plate(1.6, kind === "expressway" ? "#0a7d3b" : "#1e63b6");
+  return { width: canvas.width, height: canvas.height, data: ctx.getImageData(0, 0, canvas.width, canvas.height).data };
+}
 async function loadMapStyle(name) {
   if (mapStyleCache.has(name)) return mapStyleCache.get(name);
   const controller = new AbortController();
@@ -270,6 +459,12 @@ async function addVectorBaseMap(name = mapStyleName) {
   mapStyleName = name;
   const glMap = baseLayer.getMaplibreMap?.();
   if (!glMap) throw new Error("MapLibre map unavailable");
+  // Supply the locally drawn shield plates when the style asks for them.
+  glMap.on("styleimagemissing", (e) => {
+    const match = /^jp-(pref|national|expressway)-shield-(\d+)$/.exec(e.id || "");
+    if (!match || glMap.hasImage(e.id)) return;
+    glMap.addImage(e.id, drawShieldImage(match[1], Number(match[2])), { pixelRatio: 2 });
+  });
   const ok = await watchGlMap(glMap, generation);
   if (generation !== baseGeneration) return; // superseded while loading
   if (!ok) {
@@ -324,8 +519,8 @@ function drawRouteLine() {
 }
 
 // 国道・県道の番号標識をルート上のところどころに表示する。
-// 番号はOSRMのstep.ref由来なので追加通信なし。国道=青い標識、
-// 県道=白い六角風標識、高速=E番号の緑標識。
+// 番号はOSRMのstep.ref由来なので追加通信なし。国道=青い角丸標識、
+// 県道=青い六角形標識、高速=E番号の緑標識（いずれも白縁・白数字）。
 function renderRoadShields() {
   shieldLayer.clearLayers();
   for (const sh of roadShields(state.steps, state.geometry)) {
