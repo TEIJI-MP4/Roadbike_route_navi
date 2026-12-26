@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=11">
+<link rel="stylesheet" href="css/styles.css?v=12">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v11</span>
+  <span class="version-badge" title="アプリのバージョン">v12</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -52,6 +52,8 @@
     <button id="map-fullscreen-btn" class="map-fab" aria-label="地図を全画面表示" title="地図を全画面表示"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
   </div>
+  <div id="manual-mode-banner" class="manual-mode-banner hidden" role="status">手動ピン：タップした場所にそのまま置かれます</div>
+  <div id="long-press-indicator" class="long-press-indicator hidden" aria-hidden="true"></div>
   <div id="map-status" class="map-status hidden" role="status"></div>
   <div id="fs-overlay" class="fs-overlay hidden">
     <div class="fs-row">
@@ -67,7 +69,7 @@
     </div>
   </div>
 </div>
-<div id="map-hint" class="map-hint">地図をタップして経由地を追加（ピンは道の上に置かれます）</div>
+<div id="map-hint" class="map-hint">道の近くをタップして経由地を追加（歩道に置くときは長押し）</div>
 
 <nav class="tabs" role="tablist">
   <button class="tab active" data-tab="route" role="tab">ルート作成</button>
@@ -124,7 +126,7 @@
       <button id="elevation-btn" class="btn">標高を取得</button>
       <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
-    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は「歩道・手動ピン」に切り替えて、歩道の上をタップしてなぞってください（オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります）。通常ピンと手動ピンは混ぜて使えます。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
+    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は、歩道の上を長押しすると手動ピンを直接置けます（その後はタップで続けられます）。「歩道・手動ピン」に切り替えてなぞっても同じです。オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります。置いたピンは経由地リストの「手動に変える／通常に戻す」で切り替えでき、通常ピンと手動ピンは混ぜて使えます。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
     <h2>経由地</h2>
     <ol id="waypoint-list" class="list numbered"></ol>
@@ -202,7 +204,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v11</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v12</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -239,6 +241,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=11"></script>
+<script type="module" src="js/app.js?v=12"></script>
 </body>
 </html>

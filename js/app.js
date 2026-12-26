@@ -6,9 +6,9 @@ import {
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
-} from "./core.js?v=11";
-import { db, newId, getSetting, setSetting } from "./db.js?v=11";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=11";
+} from "./core.js?v=12";
+import { db, newId, getSetting, setSetting } from "./db.js?v=12";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=12";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -717,6 +717,7 @@ function renderWaypoints() {
       state.waypoints[i] = { ...state.waypoints[i], lat: snapped.lat, lon: snapped.lon };
       invalidateRoute();
       renderWaypoints();
+      warnSnapOffset(snapped.distance);
     });
   });
 
@@ -726,6 +727,7 @@ function renderWaypoints() {
       <li><div class="row">
         <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}
           <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
+        <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
         <button class="btn small-btn" data-focus-wp="${i}">地図</button>
         <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
         <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
@@ -736,6 +738,9 @@ function renderWaypoints() {
     state.waypoints.splice(Number(b.dataset.deleteWp), 1);
     invalidateRoute();
     renderWaypoints();
+  }));
+  list.querySelectorAll("[data-toggle-manual-wp]").forEach((b) => b.addEventListener("click", () => {
+    toggleWaypointManual(Number(b.dataset.toggleManualWp));
   }));
   list.querySelectorAll("[data-focus-wp]").forEach((b) => b.addEventListener("click", () => {
     const wp = state.waypoints[Number(b.dataset.focusWp)];
@@ -763,7 +768,7 @@ async function snapPoint(point, maxSnapM) {
       return null;
     }
     if (snapped.distance > snapAllowanceM(maxSnapM, snapped.name)) {
-      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップするか、「歩道・手動ピン」でなぞってください`, 4500);
+      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップするか、歩道の上を長押し／「歩道・手動ピン」でなぞってください`, 4500);
       return null;
     }
     return snapped;
@@ -776,13 +781,20 @@ async function snapPoint(point, maxSnapM) {
   }
 }
 
-async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom())) {
+function warnSnapOffset(distanceM) {
+  if (distanceM >= 40) {
+    toast(`近くの道へ約${Math.round(distanceM)}m寄せました。歩道に置くときは長押し／手動ピンを使ってね`, 5000);
+  }
+}
+
+async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom()), { warnOffset = false } = {}) {
   const snapped = await snapPoint(point, maxSnapM);
   if (!snapped) return false;
   snapshot();
   state.waypoints.push({ lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "" });
   invalidateRoute();
   renderWaypoints();
+  if (warnOffset) warnSnapOffset(snapped.distance);
   return true;
 }
 
@@ -800,7 +812,143 @@ function addManualWaypoint(point) {
   return true;
 }
 
+// Convert an already-placed pin between normal (road-snapped) and manual
+// (exact position). Converting back to normal snaps it to the nearest road;
+// if no road is close enough it stays manual so the pin is never lost.
+async function toggleWaypointManual(index) {
+  const wp = state.waypoints[index];
+  if (!wp) return;
+  if (!wp.manual) {
+    snapshot();
+    state.waypoints[index] = { ...wp, manual: true };
+    invalidateRoute();
+    renderWaypoints();
+    setMode("manual");
+    toast("手動ピンに変えました。ドラッグでそのまま移動できます", 4200);
+    return;
+  }
+  const snapped = await snapPoint({ lat: wp.lat, lon: wp.lon }, snapThresholdM(map.getZoom()));
+  if (!snapped) return; // stays manual; snapPoint already explained why
+  snapshot();
+  state.waypoints[index] = {
+    ...wp,
+    lat: snapped.lat,
+    lon: snapped.lon,
+    name: wp.name === "歩道・手動ピン" ? (snapped.name || "") : wp.name,
+    manual: false,
+  };
+  invalidateRoute();
+  renderWaypoints();
+  setMode("waypoint");
+  toast("通常ピンに戻しました（近くの道の上に置かれています）", 4200);
+}
+
+// Long-press on the map drops a manual pin exactly there, without needing
+// to find the mode switch first (the v11 feedback: pins kept snapping to a
+// side street because normal mode was still active). iPhone Safari does not
+// reliably fire contextmenu for a long press, so this is a pointer timer:
+// one still finger for ~550ms. Movement (pan), a second finger, or starting
+// on a marker/control cancels it, and the click Leaflet fires on release is
+// suppressed so a long press never also adds a normal pin.
+const LONG_PRESS_MS = 550;
+let pressState = null; // {pointerId, x, y, timer, indicatorTimer, fired}
+let suppressMapClickUntil = 0;
+let suppressMapClickPoint = null;
+let lastLongPressAt = 0;
+
+function longPressLatLng(clientX, clientY) {
+  const rect = map.getContainer().getBoundingClientRect();
+  return map.containerPointToLatLng(L.point(clientX - rect.left, clientY - rect.top));
+}
+
+function showLongPressIndicator(clientX, clientY) {
+  const el = $("long-press-indicator");
+  const wrapRect = $("map-wrap").getBoundingClientRect();
+  el.style.left = `${clientX - wrapRect.left}px`;
+  el.style.top = `${clientY - wrapRect.top}px`;
+  el.classList.remove("hidden");
+  // Restart the grow animation for each press.
+  el.classList.remove("growing");
+  void el.offsetWidth;
+  el.classList.add("growing");
+}
+
+function hideLongPressIndicator() {
+  const el = $("long-press-indicator");
+  el.classList.add("hidden");
+  el.classList.remove("growing");
+}
+
+function cancelLongPress() {
+  if (!pressState) return;
+  clearTimeout(pressState.timer);
+  clearTimeout(pressState.indicatorTimer);
+  pressState = null;
+  hideLongPressIndicator();
+}
+
+function fireLongPress(clientX, clientY) {
+  const now = Date.now();
+  if (now - lastLongPressAt < 700) return; // contextmenu + timer dedupe
+  lastLongPressAt = now;
+  suppressMapClickUntil = now + 1000;
+  hideLongPressIndicator();
+  const ll = longPressLatLng(clientX, clientY);
+  suppressMapClickPoint = { lat: ll.lat, lon: ll.lng };
+  if (addManualWaypoint({ lat: ll.lat, lon: ll.lng })) {
+    setMode("manual"); // keep tracing with plain taps from here
+    toast("手動ピンを置きました。このままタップで続けられます", 4200);
+  }
+}
+
+const mapEl = map.getContainer();
+mapEl.addEventListener("pointerdown", (e) => {
+  if (e.button !== undefined && e.button !== 0) return; // primary button / touch only
+  if (pressState) { cancelLongPress(); return; } // second finger: pinch, not a press
+  if (e.target.closest(".leaflet-marker-icon, .leaflet-control, .leaflet-popup")) return;
+  const press = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, fired: false, timer: null, indicatorTimer: null };
+  pressState = press;
+  press.indicatorTimer = setTimeout(() => {
+    if (pressState === press) showLongPressIndicator(press.x, press.y);
+  }, 180);
+  press.timer = setTimeout(() => {
+    if (pressState !== press) return;
+    press.fired = true;
+    map.dragging.disable(); // releasing/moving now must not pan the map
+    fireLongPress(press.x, press.y);
+  }, LONG_PRESS_MS);
+});
+mapEl.addEventListener("pointermove", (e) => {
+  if (!pressState || e.pointerId !== pressState.pointerId || pressState.fired) return;
+  if (Math.hypot(e.clientX - pressState.x, e.clientY - pressState.y) > 12) cancelLongPress();
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  mapEl.addEventListener(type, (e) => {
+    if (!pressState || e.pointerId !== pressState.pointerId) return;
+    const wasFired = pressState.fired;
+    cancelLongPress();
+    if (wasFired) {
+      suppressMapClickUntil = Date.now() + 1000;
+      map.dragging.enable();
+    }
+  });
+}
+map.on("movestart", () => { if (pressState && !pressState.fired) cancelLongPress(); });
+// Desktop right-click / Android long-press fallback. preventDefault stops
+// the browser menu; the dedupe in fireLongPress stops double pins when
+// both this and the pointer timer fire for the same press.
+mapEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  if (e.target.closest(".leaflet-marker-icon, .leaflet-control, .leaflet-popup")) return;
+  if (pressState) pressState.fired = true;
+  fireLongPress(e.clientX, e.clientY);
+});
+
 map.on("click", async (e) => {
+  // The release after a long press also fires a Leaflet click at (nearly)
+  // the same spot: ignore that one, but not a deliberate tap elsewhere.
+  if (Date.now() < suppressMapClickUntil && suppressMapClickPoint &&
+      haversine({ lat: e.latlng.lat, lon: e.latlng.lng }, suppressMapClickPoint) < 50) return;
   const point = { lat: e.latlng.lat, lon: e.latlng.lng };
   if (state.mode === "manual") {
     addManualWaypoint(point);
@@ -815,7 +963,7 @@ map.on("click", async (e) => {
     toast("歩道チェック地点を追加しました");
     return;
   }
-  await addWaypoint(point);
+  await addWaypoint(point, "", snapThresholdM(map.getZoom()), { warnOffset: true });
 });
 
 // ---------------- Tabs / modes ----------------
@@ -834,17 +982,25 @@ function setMode(mode) {
   $("mode-waypoint").classList.toggle("active", mode === "waypoint");
   $("mode-manual").classList.toggle("active", mode === "manual");
   $("mode-check").classList.toggle("active", mode === "check");
-  document.querySelectorAll("[data-mode-btn]").forEach((b) =>
-    b.classList.toggle("active", b.dataset.modeBtn === mode));
+  document.querySelectorAll("[data-mode-btn]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.modeBtn === mode);
+    b.setAttribute("aria-pressed", String(b.dataset.modeBtn === mode));
+  });
   document.querySelectorAll("[data-chip]").forEach((b) => {
     if (["waypoint", "manual", "check"].includes(b.dataset.chip)) {
       b.classList.toggle("active", b.dataset.chip === mode);
+      b.setAttribute("aria-pressed", String(b.dataset.chip === mode));
     }
   });
+  for (const [id, m] of [["mode-waypoint", "waypoint"], ["mode-manual", "manual"], ["mode-check", "check"]]) {
+    $(id).setAttribute("aria-pressed", String(mode === m));
+  }
+  document.body.classList.toggle("manual-mode", mode === "manual");
+  $("manual-mode-banner").classList.toggle("hidden", mode !== "manual");
   const hint = mode === "waypoint"
-    ? "道の近くをタップして経由地を追加（ピンは道の上に置かれます）"
+    ? "道の近くをタップして経由地を追加（歩道に置くときは長押し）"
     : mode === "manual"
-      ? "歩道を通る区間は、歩道の上をタップして手動ピンでなぞってください（タップした場所にそのまま置かれます）"
+      ? "手動ピン：タップした場所にそのまま置かれます（歩道の上をタップしてなぞってください）"
       : "地図をタップして歩道チェック地点を追加";
   $("map-hint").textContent = hint;
   $("fs-hint").textContent = hint;
