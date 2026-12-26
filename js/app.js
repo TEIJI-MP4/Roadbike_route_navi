@@ -5,9 +5,9 @@ import {
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrow, estimateDurationS, compassLabel, snapThresholdM, roadShields,
-} from "./core.js";
-import { db, newId, getSetting, setSetting } from "./db.js";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js";
+} from "./core.js?v=8";
+import { db, newId, getSetting, setSetting } from "./db.js?v=8";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -308,7 +308,7 @@ function modernizeMapStyle(style, pale = false) {
       if (layer.type === "fill") {
         delayLayer(layer, 15.5);
         setPaint(layer, "fill-color", "#e9eae7");
-        setPaint(layer, "fill-outline-color", "rgba(0,0,0,0)");
+        if (layer.paint) delete layer.paint["fill-outline-color"];
         setPaint(layer, "fill-opacity", fadeIn(15.5, 0, 0.55, 1));
       } else if (layer.type === "fill-extrusion") {
         delayLayer(layer, 16.5);
@@ -450,6 +450,15 @@ function modernizeMapStyle(style, pale = false) {
         setPaint(layer, "text-halo-color", "rgba(255,255,255,.92)");
         setPaint(layer, "text-halo-width", 1.4);
       }
+    }
+  }
+  // Safety net: never leave a stock (white/grey sprite) shield layer or a
+  // building outline behind, whatever the upstream style contains.
+  out.layers = out.layers.filter((layer) =>
+    !(layer.id.includes("shield") && !layer.id.startsWith("jp-shield")));
+  for (const layer of out.layers) {
+    if ((layer.id.startsWith("building") || layer["source-layer"] === "building") && layer.paint) {
+      delete layer.paint["fill-outline-color"];
     }
   }
   return out;
@@ -1718,7 +1727,28 @@ async function init() {
   updateNavDisplay();
   updateNetIndicator();
   if ("serviceWorker" in navigator) {
-    try { await navigator.serviceWorker.register("sw.js"); } catch { /* http local dev etc. */ }
+    // Force an update check on every launch (bypassing the HTTP cache for
+    // sw.js) and reload once when a new service worker takes over, so a
+    // published fix reaches the phone without manual cache clearing.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadController || reloading) return; // first install: no reload
+      try {
+        const last = Number(sessionStorage.getItem("sw-auto-reload-at")) || 0;
+        if (Date.now() - last < 60000) return; // loop guard
+        sessionStorage.setItem("sw-auto-reload-at", String(Date.now()));
+      } catch { /* sessionStorage unavailable: reload anyway, once */ }
+      reloading = true;
+      location.reload();
+    });
+    try {
+      const registration = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+      registration.update().catch(() => {});
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) registration.update().catch(() => {});
+      });
+    } catch { /* http local dev etc. */ }
   }
 }
 init();

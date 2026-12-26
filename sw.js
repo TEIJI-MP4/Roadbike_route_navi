@@ -1,17 +1,17 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v7";
+const SHELL_CACHE = "shell-v8";
 const TILE_CACHE = "tiles-v6";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
   "./",
   "./index.html",
-  "./css/styles.css",
-  "./js/app.js",
-  "./js/core.js",
-  "./js/db.js",
-  "./js/api.js",
+  "./css/styles.css?v=8",
+  "./js/app.js?v=8",
+  "./js/core.js?v=8",
+  "./js/db.js?v=8",
+  "./js/api.js?v=8",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -25,7 +25,7 @@ const SHELL_FILES = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(SHELL_CACHE)
-      .then((cache) => Promise.allSettled(SHELL_FILES.map((url) => cache.add(url))))
+      .then((cache) => Promise.allSettled(SHELL_FILES.map((url) => cache.add(new Request(url, { cache: "reload" })))))
       .then(() => self.skipWaiting())
   );
 });
@@ -86,17 +86,24 @@ self.addEventListener("fetch", (event) => {
   if (isShell || isCdn) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
-        const hit = await cache.match(event.request, { ignoreSearch: true });
-        if (isCdn && hit) return hit;
-        const network = fetch(event.request)
-          .then((res) => {
-            if (res.ok || res.type === "opaque") cache.put(event.request, res.clone());
-            return res;
-          })
-          .catch(() => hit);
-        if (!hit) return network;
-        const timeout = new Promise((resolve) => setTimeout(() => resolve(hit), 3000));
-        return Promise.race([network, timeout]);
+        // Exact-URL match only: "?v=8" assets must never be answered with a
+        // cached unversioned (old) file. Versioned assets and the pinned
+        // CDN files are immutable -> cache-first. The HTML shell and other
+        // unversioned files are network-first with cache only as an
+        // offline fallback (no timeout race: a slow network must not
+        // resurrect a stale shell).
+        const hit = await cache.match(event.request);
+        if ((isCdn || url.searchParams.has("v")) && hit) return hit;
+        try {
+          const res = await fetch(event.request);
+          if (res.ok || res.type === "opaque") {
+            cache.put(event.request, res.clone());
+          }
+          return res;
+        } catch (err) {
+          if (hit) return hit;
+          throw err;
+        }
       })
     );
     return;
