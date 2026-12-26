@@ -3,15 +3,15 @@
 import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, RideSampleFilter, averageSpeedKmh,
-  summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
+  summarizeRides, thinTrack, rideTrackMapData, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
-} from "./core.js?v=25";
-import { db, newId, getSetting, setSetting } from "./db.js?v=25";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=25";
-import { createSyncManager } from "./sync.js?v=25";
+} from "./core.js?v=26";
+import { db, newId, getSetting, setSetting } from "./db.js?v=26";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=26";
+import { createSyncManager } from "./sync.js?v=26";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -165,11 +165,12 @@ const map = L.map("map", {
   zoomControl: true,
 });
 map.zoomControl.setPosition("bottomleft"); // right side is for the FAB column
-map.attributionControl.setPrefix(false);
-map.attributionControl.addAttribution(
+const MAP_ATTRIBUTION =
   '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ' +
   '&copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> ' +
-  'Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>');
+  'Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
+map.attributionControl.setPrefix(false);
+map.attributionControl.addAttribution(MAP_ATTRIBUTION);
 
 // Modern, pale vector basemap: OpenFreeMap Liberty recoloured toward the
 // reference photo (mint-green mountains/forest/parks, blue-grey arterials,
@@ -187,6 +188,15 @@ const MAP_STYLE_URLS = {
 let baseLayer = null;
 let mapStyleName = "standard";
 const mapStyleCache = new Map();
+// The history detail has its own small Leaflet map. Keep its lifecycle
+// separate from the main map so opening/closing a ride never moves the
+// route-creation map or leaves a second GL map behind.
+let rideDetailMap = null;
+let rideDetailBaseLayer = null;
+let rideDetailBaseKind = null;
+let rideDetailStyleName = null;
+let rideDetailMapGeneration = 0;
+let rideDetailTrackData = null;
 
 function modernizeMapStyle(style, pale = false) {
   const out = JSON.parse(JSON.stringify(style));
@@ -635,15 +645,40 @@ function removeBaseLayer() {
   baseKind = null;
 }
 
-function addRasterFallback(reason) {
-  baseGeneration++;
-  removeBaseLayer();
-  baseLayer = L.tileLayer("https://tile.openstreetmap.jp/styles/osm-bright-ja/{z}/{x}/{y}.png", {
+function createRasterBaseLayer() {
+  return L.tileLayer("https://tile.openstreetmap.jp/styles/osm-bright-ja/{z}/{x}/{y}.png", {
     maxZoom: 19,
     maxNativeZoom: 18, // z19 reuses enlarged z18 tiles (no extra data)
     detectRetina: false, // retina tiles double data use; keep off
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-  }).addTo(map);
+  });
+}
+
+function createVectorBaseLayer(style) {
+  return L.maplibreGL({
+    style,
+    // Render at up to 2x device pixels: vector tiles are fetched once
+    // either way, so this costs no extra mobile data, and lines/labels
+    // stop looking rough on retina iPhones. Capped at 2 (not the full
+    // devicePixelRatio of 3) to bound GPU/battery use while navigating.
+    pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+    attributionControl: false,
+  });
+}
+
+function attachShieldImages(glMap) {
+  // Supply the locally drawn shield plates when the style asks for them.
+  glMap.on("styleimagemissing", (e) => {
+    const match = /^jp-(pref|national|expressway)-shield-(\d+)$/.exec(e.id || "");
+    if (!match || glMap.hasImage(e.id)) return;
+    glMap.addImage(e.id, drawShieldImage(match[1], Number(match[2])), { pixelRatio: 2 });
+  });
+}
+
+function addRasterFallback(reason) {
+  baseGeneration++;
+  removeBaseLayer();
+  baseLayer = createRasterBaseLayer().addTo(map);
   baseKind = "raster";
   $("layer-btn")?.setAttribute("aria-pressed", "false");
   setMapStatus("ラスタ地図で表示中（レイヤーボタンで切替）");
@@ -651,7 +686,7 @@ function addRasterFallback(reason) {
 }
 
 // Resolves true once the GL map has rendered (idle), false on error/timeout.
-function watchGlMap(glMap, generation) {
+function watchGlMap(glMap, isCurrent = () => true) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok) => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
@@ -665,7 +700,7 @@ function watchGlMap(glMap, generation) {
     });
     // A replaced layer must not resolve the new layer's watchdog.
     const stale = setInterval(() => {
-      if (generation !== baseGeneration) { clearInterval(stale); finish(true); }
+      if (!isCurrent()) { clearInterval(stale); finish(true); }
       if (done) clearInterval(stale);
     }, 500);
   });
@@ -676,26 +711,13 @@ async function addVectorBaseMap(name = mapStyleName) {
   const style = await loadMapStyle(name);
   const generation = ++baseGeneration;
   removeBaseLayer();
-  baseLayer = L.maplibreGL({
-    style,
-    // Render at up to 2x device pixels: vector tiles are fetched once
-    // either way, so this costs no extra mobile data, and lines/labels
-    // stop looking rough on retina iPhones. Capped at 2 (not the full
-    // devicePixelRatio of 3) to bound GPU/battery use while navigating.
-    pixelRatio: Math.min(window.devicePixelRatio || 1, 2),
-    attributionControl: false,
-  }).addTo(map);
+  baseLayer = createVectorBaseLayer(style).addTo(map);
   baseKind = "vector";
   mapStyleName = name;
   const glMap = baseLayer.getMaplibreMap?.();
   if (!glMap) throw new Error("MapLibre map unavailable");
-  // Supply the locally drawn shield plates when the style asks for them.
-  glMap.on("styleimagemissing", (e) => {
-    const match = /^jp-(pref|national|expressway)-shield-(\d+)$/.exec(e.id || "");
-    if (!match || glMap.hasImage(e.id)) return;
-    glMap.addImage(e.id, drawShieldImage(match[1], Number(match[2])), { pixelRatio: 2 });
-  });
-  const ok = await watchGlMap(glMap, generation);
+  attachShieldImages(glMap);
+  const ok = await watchGlMap(glMap, () => generation === baseGeneration);
   if (generation !== baseGeneration) return; // superseded while loading
   if (!ok) {
     addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
@@ -728,6 +750,7 @@ $("layer-btn").addEventListener("click", async () => {
     addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
   } finally {
     btn.disabled = false;
+    refreshRideDetailBaseMap();
   }
 });
 
@@ -1255,7 +1278,17 @@ function activateTab(name) {
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
   if (name === "history") renderHistory();
   if (name === "settings") renderSettings();
-  setTimeout(() => map.invalidateSize(), 50);
+  setTimeout(() => {
+    map.invalidateSize();
+    // A Leaflet map inside a hidden panel has no size; refresh it when
+    // the history tab becomes visible again without resetting the view.
+    rideDetailMap?.invalidateSize({ pan: false });
+    if (rideDetailMap && baseKind &&
+        (rideDetailBaseKind !== baseKind ||
+          (baseKind === "vector" && rideDetailStyleName !== mapStyleName))) {
+      refreshRideDetailBaseMap();
+    }
+  }, 50);
 }
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => activateTab(tab.dataset.tab));
@@ -2734,6 +2767,9 @@ function downloadRideGpx(ride) {
 
 async function renderHistory() {
   const rides = visibleSyncRecords(await db.all("rides")).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
+  if (currentRideDetailId && !rides.some((ride) => ride.id === currentRideDetailId)) {
+    closeRideDetail();
+  }
   const { total, months } = summarizeRides(rides);
   const thisMonth = months.find((m) => m.month === new Date().toISOString().slice(0, 7));
   $("history-summary").innerHTML = `
@@ -2770,19 +2806,182 @@ async function renderHistory() {
   $("ride-list").querySelectorAll("[data-ride-delete]").forEach((b) => b.addEventListener("click", async () => {
     await db.put("rides", makeSyncTombstone(b.dataset.rideDelete));
     syncManager.markDirty();
-    currentRideDetailId = null;
-    $("ride-detail").classList.add("hidden");
+    if (currentRideDetailId === b.dataset.rideDelete) closeRideDetail();
     renderHistory();
   }));
 }
 
+function destroyRideDetailMap() {
+  rideDetailMapGeneration++;
+  if (rideDetailMap) {
+    rideDetailMap.remove();
+    rideDetailMap = null;
+  }
+  rideDetailBaseLayer = null;
+  rideDetailBaseKind = null;
+  rideDetailStyleName = null;
+  rideDetailTrackData = null;
+}
+
+function closeRideDetail() {
+  destroyRideDetailMap();
+  currentRideDetailId = null;
+  const box = $("ride-detail");
+  box.classList.add("hidden");
+  box.innerHTML = "";
+}
+
+function fitRideDetailMap() {
+  if (!rideDetailMap || !rideDetailTrackData?.points.length) return;
+  rideDetailMap.invalidateSize({ pan: false });
+  const { points, bounds, isSinglePoint } = rideDetailTrackData;
+  const degenerate = !bounds || (bounds.minLat === bounds.maxLat && bounds.minLon === bounds.maxLon);
+  if (isSinglePoint || degenerate) {
+    rideDetailMap.setView([points[0].lat, points[0].lon], 15);
+    return;
+  }
+  rideDetailMap.fitBounds(
+    [[bounds.minLat, bounds.minLon], [bounds.maxLat, bounds.maxLon]],
+    { padding: [28, 28], maxZoom: 16 },
+  );
+}
+
+async function addRideDetailBaseMap(generation) {
+  const detailMap = rideDetailMap;
+  if (!detailMap || generation !== rideDetailMapGeneration) return;
+  if (rideDetailBaseLayer) {
+    detailMap.removeLayer(rideDetailBaseLayer);
+    rideDetailBaseLayer = null;
+  }
+  const isCurrent = () => generation === rideDetailMapGeneration && rideDetailMap === detailMap;
+  const addRaster = () => {
+    if (!isCurrent()) return;
+    if (rideDetailBaseLayer) detailMap.removeLayer(rideDetailBaseLayer);
+    rideDetailBaseLayer = createRasterBaseLayer().addTo(detailMap);
+    rideDetailBaseKind = "raster";
+    rideDetailStyleName = null;
+    rideDetailBaseLayer.bringToBack();
+  };
+  // Mirror the main map's current choice: standard/pale vector, or the
+  // raster fallback. The track is already drawn, so a slow style fetch
+  // never leaves the detail looking empty.
+  if (baseKind === "raster") {
+    addRaster();
+    return;
+  }
+  try {
+    if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
+    const style = await loadMapStyle(mapStyleName);
+    if (!isCurrent()) return;
+    const layer = createVectorBaseLayer(style).addTo(detailMap);
+    rideDetailBaseLayer = layer;
+    rideDetailBaseKind = "vector";
+    rideDetailStyleName = mapStyleName;
+    layer.bringToBack();
+    const glMap = layer.getMaplibreMap?.();
+    if (!glMap) throw new Error("MapLibre map unavailable");
+    attachShieldImages(glMap);
+    const ok = await watchGlMap(glMap, isCurrent);
+    if (!isCurrent()) return;
+    if (!ok) addRaster();
+  } catch (err) {
+    console.warn("Ride detail basemap unavailable; using raster fallback", err);
+    addRaster();
+  }
+}
+
+function refreshRideDetailBaseMap() {
+  if (!rideDetailMap) return;
+  const generation = ++rideDetailMapGeneration;
+  fitRideDetailMap();
+  void addRideDetailBaseMap(generation);
+}
+
+function rideTrackMarker(point, label, className) {
+  return L.marker([point.lat, point.lon], {
+    keyboard: false,
+    icon: L.divIcon({
+      className: "",
+      html: `<div class="ride-track-marker ${className}">${label}</div>`,
+      iconSize: [54, 28],
+      iconAnchor: [27, 14],
+    }),
+  }).bindPopup(label === "スタート" ? "スタート地点" : "ゴール地点");
+}
+
+function initRideDetailMap(trackData) {
+  const el = $("ride-track-map");
+  if (!el || !trackData.points.length) return;
+  const generation = ++rideDetailMapGeneration;
+  rideDetailTrackData = trackData;
+  const detailMap = L.map(el, {
+    center: [trackData.start.lat, trackData.start.lon],
+    zoom: 15,
+    minZoom: 8,
+    maxZoom: 19,
+    zoomControl: true,
+    scrollWheelZoom: false, // page scrolling stays predictable on desktop
+  });
+  rideDetailMap = detailMap;
+  detailMap.zoomControl.setPosition("bottomleft");
+  detailMap.attributionControl.setPrefix(false);
+  detailMap.attributionControl.addAttribution(MAP_ATTRIBUTION);
+
+  const latlngs = trackData.points.map((point) => [point.lat, point.lon]);
+  if (trackData.hasTrack) {
+    L.polyline(latlngs, { color: "#ffffff", weight: 8, opacity: 0.95 }).addTo(detailMap);
+    L.polyline(latlngs, { color: "#ef6c00", weight: 5, opacity: 0.95 }).addTo(detailMap);
+  }
+  rideTrackMarker(trackData.start, "スタート", "start").addTo(detailMap);
+  if (!trackData.isSinglePoint) {
+    rideTrackMarker(trackData.goal, "ゴール", "goal").addTo(detailMap);
+  }
+
+  void addRideDetailBaseMap(generation);
+  // The detail is inserted and scrolled into view in the same turn; fit
+  // after layout settles so the whole track is visible on phones too.
+  requestAnimationFrame(() => {
+    if (generation === rideDetailMapGeneration) fitRideDetailMap();
+  });
+  setTimeout(() => {
+    if (generation === rideDetailMapGeneration) fitRideDetailMap();
+  }, 120);
+}
+
+window.addEventListener("resize", () => {
+  rideDetailMap?.invalidateSize({ pan: false });
+});
+
 function renderRideDetail(ride, { scroll = true } = {}) {
+  destroyRideDetailMap();
   currentRideDetailId = ride.id;
   const box = $("ride-detail");
+  const trackData = rideTrackMapData(ride.track);
+  const trackNote = trackData.isSinglePoint
+    ? "軌跡の記録が1点だけのため、スタート地点だけを表示しています。"
+    : ride.cloudTrackThinned
+      ? `同期用に間引かれた軌跡（${trackData.points.length}点）で表示しています。`
+      : `記録した軌跡（${trackData.points.length}点）を表示しています。`;
+  const trackMapHtml = trackData.points.length
+    ? `<div id="ride-track-map" class="ride-track-map" role="img" aria-label="${esc(rideTitle(ride))}の走行ルート地図"></div>
+       <div class="ride-track-legend" aria-hidden="true">
+         <span><i class="ride-track-swatch"></i>走ったルート</span>
+         <span><i class="ride-track-dot start"></i>スタート</span>
+         ${trackData.isSinglePoint ? "" : '<span><i class="ride-track-dot goal"></i>ゴール</span>'}
+       </div>
+       <p class="note">${trackNote}</p>`
+    : `<div class="ride-track-empty">このライドには地図に表示できる軌跡がありません。</div>`;
   box.classList.remove("hidden");
   box.innerHTML = `
-    <h2>${rideTypeBadge(ride)}${esc(rideTitle(ride))} の詳細</h2>
+    <div class="ride-detail-head">
+      <h2>${rideTypeBadge(ride)}${esc(rideTitle(ride))} の詳細</h2>
+      <button id="ride-detail-close" class="btn small-btn" type="button">閉じる</button>
+    </div>
     <p class="note">${new Date(ride.startedAt).toLocaleString("ja-JP")} 開始${ride.memo ? `・メモ: ${esc(ride.memo)}` : ""}</p>
+    <section class="ride-track-map-section" aria-label="走ったルート">
+      <h3>走ったルート</h3>
+      ${trackMapHtml}
+    </section>
     <div class="stats-card">
       <div><span class="stat-label">距離</span><span class="stat-value">${formatDistance(ride.distanceM)}</span></div>
       <div><span class="stat-label">走行時間</span><span class="stat-value">${formatDuration(ride.movingMs)}</span></div>
@@ -2803,16 +3002,11 @@ function renderRideDetail(ride, { scroll = true } = {}) {
       <button id="ride-rename" class="btn">名前を変更</button>
       <button id="ride-memo-save" class="btn primary">メモ保存</button>
       <button id="ride-detail-gpx" class="btn">GPX書き出し</button>
-    </div>
-    <p class="note">走った軌跡は地図上にオレンジの線で表示しています。</p>`;
+    </div>`;
   drawSeriesChart($("ride-speed-chart"), (ride.track || []).map((p) => p.speedKmh), "#1565c0");
   drawSeriesChart($("ride-ele-chart"), (ride.track || []).map((p) => p.ele), "#039be5");
-  if (ride.track?.length) {
-    const latlngs = ride.track.map((p) => [p.lat, p.lon]);
-    trackCasing.setLatLngs(latlngs);
-    trackLine.setLatLngs(latlngs);
-    map.fitBounds(trackLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
-  }
+  initRideDetailMap(trackData);
+  $("ride-detail-close").addEventListener("click", closeRideDetail);
   $("ride-memo-save").addEventListener("click", async () => {
     ride.memo = $("ride-memo").value;
     Object.assign(ride, touchSyncRecord(ride));

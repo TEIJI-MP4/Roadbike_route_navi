@@ -373,6 +373,40 @@ export function thinTrack(track, { minDistM = 8, minGapMs = 10000, maxPoints = 4
   return capped;
 }
 
+// Prepare a saved ride track for the history-detail map. Coordinates can
+// come from an older local record, JSON import, or a cloud copy whose track
+// was thinned to fit Firestore, so invalid points are ignored rather than
+// breaking the whole detail view. Consecutive duplicates are collapsed;
+// a loop whose start and finish coincide still keeps both endpoints.
+export function rideTrackMapData(track) {
+  const points = [];
+  for (const point of Array.isArray(track) ? track : []) {
+    const lat = Number(point?.lat);
+    const lon = Number(point?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) ||
+        lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    const previous = points[points.length - 1];
+    if (previous && previous.lat === lat && previous.lon === lon) continue;
+    points.push({ lat, lon });
+  }
+  if (!points.length) {
+    return { points, start: null, goal: null, bounds: null, hasTrack: false, isSinglePoint: false };
+  }
+  const lats = points.map((point) => point.lat);
+  const lons = points.map((point) => point.lon);
+  return {
+    points,
+    start: points[0],
+    goal: points[points.length - 1],
+    bounds: {
+      minLat: Math.min(...lats), maxLat: Math.max(...lats),
+      minLon: Math.min(...lons), maxLon: Math.max(...lons),
+    },
+    hasTrack: points.length >= 2,
+    isSinglePoint: points.length === 1,
+  };
+}
+
 export function simpleHash(str) {
   let h = 5381;
   for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
