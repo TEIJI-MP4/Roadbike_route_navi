@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=21">
+<link rel="stylesheet" href="css/styles.css?v=22">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v21</span>
+  <span class="version-badge" title="アプリのバージョン">v22</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -53,6 +53,10 @@
     </button>
   </div>
   <div id="manual-mode-banner" class="manual-mode-banner hidden" role="status">手動ピン：タップした場所にそのまま置かれます</div>
+  <div id="insert-mode-banner" class="insert-mode-banner hidden" role="status">
+    <span id="insert-mode-text">挿入モード</span>
+    <button id="insert-cancel-btn" class="btn small-btn" type="button">キャンセル</button>
+  </div>
   <div id="long-press-indicator" class="long-press-indicator hidden" aria-hidden="true"></div>
   <div id="map-status" class="map-status hidden" role="status"></div>
   <div id="fs-overlay" class="fs-overlay hidden">
@@ -81,6 +85,7 @@
 <main>
   <!-- ===== Route editor ===== -->
   <section id="tab-route" class="panel active">
+    <div id="editing-route-banner" class="editing-route-banner hidden" role="status"></div>
     <div class="free-ride-card">
       <div class="grow">
         <strong>ルートを決めずに走る</strong>
@@ -130,11 +135,12 @@
     <p id="elevation-error" class="error-note hidden" role="alert"></p>
     <div class="toolbar">
       <button id="save-route-open-btn" class="btn primary">名前を付けて保存</button>
+      <button id="save-route-as-open-btn" class="btn hidden">別名で保存</button>
       <button id="share-current-btn" class="btn">リンクをコピー</button>
       <button id="elevation-btn" class="btn">標高を取得</button>
       <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
-    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は、歩道の上を長押しすると手動ピンを直接置けます（その後はタップで続けられます）。「歩道・手動ピン」に切り替えてなぞっても同じです。オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります。置いたピンは経由地リストの「手動に変える／通常に戻す」で切り替えでき、通常ピンと手動ピンは混ぜて使えます。大きい道と並走する細い道は、地図を大きく拡大（最大19）してからタップすると選び分けやすくなります。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
+    <p class="note">経由地リストの「ここに追加」を押すと、その順番（先頭・途中・最後）へ次のピンを挿入できます。挿入モード中は地図タップ・場所検索・現在地追加のどれでもその位置に入ります。経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は、歩道の上を長押しすると手動ピンを直接置けます（その後はタップで続けられます）。「歩道・手動ピン」に切り替えてなぞっても同じです。オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります。置いたピンは経由地リストの「手動に変える／通常に戻す」で切り替えでき、通常ピンと手動ピンは混ぜて使えます。大きい道と並走する細い道は、地図を大きく拡大（最大19）してからタップすると選び分けやすくなります。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
     <h2>経由地</h2>
     <ol id="waypoint-list" class="list numbered"></ol>
@@ -157,7 +163,9 @@
     <div class="search-row">
       <input id="route-name" type="text" placeholder="ルート名（例: 木曽川サイクリング）">
       <button id="save-route-btn" class="btn primary">保存</button>
+      <button id="save-route-as-btn" class="btn hidden">別名で保存</button>
     </div>
+    <p id="editing-route-note" class="note hidden"></p>
     <ul id="saved-routes" class="list"></ul>
     <div class="toolbar">
       <button id="export-gpx-btn" class="btn">GPX書き出し</button>
@@ -264,7 +272,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v21</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v22</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -296,6 +304,7 @@
     <input id="save-modal-name" type="text" placeholder="ルート名（例: 内津峠ヒルクライム）" autocomplete="off">
     <div class="toolbar">
       <button id="save-modal-cancel" class="btn">キャンセル</button>
+      <button id="save-modal-save-as" class="btn big hidden">別名で保存</button>
       <button id="save-modal-confirm" class="btn primary big">保存する</button>
     </div>
     <p class="note">保存先はこの端末の中です。設定タブでログインして同期すると、パソコンとスマホでも同じ保存ルートを開けます。</p>
@@ -361,6 +370,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=21"></script>
+<script type="module" src="js/app.js?v=22"></script>
 </body>
 </html>

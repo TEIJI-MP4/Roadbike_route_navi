@@ -913,6 +913,45 @@ export async function decodeShareRoute(hash) {
   }
 }
 
+// ---- Waypoint insertion / saved-route overwrite (pure) ----
+// Insert positions are indexes *between* pins: 0 is before the first pin,
+// waypoints.length is after the last one, and anything in between lands
+// between pin index and index + 1 (1-based in the UI). Clamping here keeps
+// a stale insert target (pins deleted / list shortened while insert mode
+// was armed) from ever writing outside the array.
+export function clampInsertIndex(index, length) {
+  const n = Number.isFinite(length) ? Math.max(0, Math.trunc(length)) : 0;
+  if (!Number.isFinite(index)) return n;
+  return Math.max(0, Math.min(n, Math.trunc(index)));
+}
+
+export function insertWaypointAt(waypoints, index, waypoint) {
+  const list = Array.isArray(waypoints) ? waypoints : [];
+  const at = clampInsertIndex(index, list.length);
+  return [...list.slice(0, at), waypoint, ...list.slice(at)];
+}
+
+// Build the record written by a route save. Overwriting keeps the
+// original id (so sync merge sees one record, not a duplicate) and the
+// original savedAt, while updatedAt always advances to `now` so the
+// edited copy wins merges against older copies on other devices. A
+// brand-new save (existing == null) gets the supplied id and stamps
+// both timestamps with `now`. Tombstone flags never carry over.
+export function buildSavedRouteRecord({ existing = null, id, name, fields = {}, now = new Date() } = {}) {
+  const at = now instanceof Date ? now.toISOString() : new Date(now).toISOString();
+  const record = {
+    ...(existing && !existing.deleted ? existing : {}),
+    ...fields,
+    id: String(existing && !existing.deleted && existing.id ? existing.id : id),
+    name,
+    savedAt: existing && !existing.deleted && existing.savedAt ? existing.savedAt : at,
+    updatedAt: at,
+  };
+  delete record.deleted;
+  delete record.deletedAt;
+  return record;
+}
+
 // ---- Firebase sync merge (pure; transport lives in sync.js) ----
 // Every synced record has a stable id and an updatedAt timestamp. Deletes
 // are kept as tombstones ({id, deleted:true, updatedAt, deletedAt}) so a

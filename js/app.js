@@ -7,10 +7,11 @@ import {
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-} from "./core.js?v=21";
-import { db, newId, getSetting, setSetting } from "./db.js?v=21";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=21";
-import { createSyncManager } from "./sync.js?v=21";
+  clampInsertIndex, insertWaypointAt, buildSavedRouteRecord,
+} from "./core.js?v=22";
+import { db, newId, getSetting, setSetting } from "./db.js?v=22";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=22";
+import { createSyncManager } from "./sync.js?v=22";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -114,6 +115,9 @@ const state = {
   pois: [],
   checks: [],
   routeName: "",
+  insertAtIndex: null, // null = append; otherwise insert next pin at this position
+  editingRouteId: null, // saved route being edited (overwrite target)
+  editingRouteName: "",
   undoStack: [],
   dataSaver: true,
   avgSpeedKmh: 20,
@@ -124,6 +128,8 @@ function snapshot() {
   state.undoStack.push(JSON.stringify({
     waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
     distanceM: state.distanceM, durationS: state.durationS, elevationProfile: state.elevationProfile,
+    routeName: state.routeName, insertAtIndex: state.insertAtIndex,
+    editingRouteId: state.editingRouteId, editingRouteName: state.editingRouteName,
   }));
   if (state.undoStack.length > 30) state.undoStack.shift();
 }
@@ -748,6 +754,76 @@ function renderRoadShields() {
   }
 }
 
+// ---- Insert-a-pin mode + overwrite editing state ----
+function insertPositionLabel(index) {
+  const at = clampInsertIndex(index, state.waypoints.length);
+  if (state.waypoints.length === 0) return "先頭";
+  if (at === 0) return "先頭（1の前）";
+  if (at >= state.waypoints.length) return `最後（${state.waypoints.length}の後）`;
+  return `${at}と${at + 1}の間`;
+}
+
+function renderInsertMode() {
+  const active = state.insertAtIndex !== null;
+  document.body.classList.toggle("insert-mode", active);
+  $("insert-mode-banner").classList.toggle("hidden", !active);
+  if (active) {
+    $("insert-mode-text").textContent =
+      `挿入モード：${insertPositionLabel(state.insertAtIndex)}に追加します。地図タップ・検索・現在地で置いてください`;
+  }
+  $("add-current").textContent = active ? "現在地をここへ挿入" : "現在地を追加";
+  // Refresh the hint lines without recursing through setMode/renderWaypoints.
+  const hint = active
+    ? `挿入モード：${insertPositionLabel(state.insertAtIndex)}に追加します（キャンセルは上のボタン）`
+    : state.mode === "waypoint"
+      ? "道をクリック／タップして経由地を追加（国道も選べます。歩道は右クリック・長押しで手動ピン）"
+      : state.mode === "manual"
+        ? "手動ピン：タップした場所にそのまま置かれます（歩道の上をタップしてなぞってください）"
+        : "地図をタップして歩道チェック地点を追加";
+  $("map-hint").textContent = hint;
+  $("fs-hint").textContent = hint;
+}
+
+function startInsertMode(index) {
+  if (state.mode === "check") setMode("waypoint");
+  state.insertAtIndex = clampInsertIndex(index, state.waypoints.length);
+  renderInsertMode();
+  renderWaypoints();
+  toast(`挿入モード：${insertPositionLabel(state.insertAtIndex)}に追加します。地図をタップするか、場所検索・現在地を使ってください`, 4500);
+  $("map-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function cancelInsertMode({ rerender = true } = {}) {
+  if (state.insertAtIndex === null) return;
+  state.insertAtIndex = null;
+  renderInsertMode();
+  if (rerender) renderWaypoints();
+}
+
+function renderEditingRoute() {
+  const editing = !!state.editingRouteId;
+  const banner = $("editing-route-banner");
+  banner.classList.toggle("hidden", !editing);
+  if (editing) {
+    banner.textContent = `編集中：「${state.editingRouteName}」を開いています。保存するとこのルートへ上書きできます（別名で保存も選べます）`;
+  }
+  const note = $("editing-route-note");
+  note.classList.toggle("hidden", !editing);
+  if (editing) {
+    note.textContent = `「上書き保存」は元の「${state.editingRouteName}」を置き換えます。名前を変えて上書きすると名前も変わります。元のルートを残したいときは「別名で保存」を使ってください。`;
+  }
+  $("save-route-open-btn").textContent = editing ? "上書き保存" : "名前を付けて保存";
+  $("save-route-as-open-btn").classList.toggle("hidden", !editing);
+  $("save-route-btn").textContent = editing ? "上書き保存" : "保存";
+  $("save-route-as-btn").classList.toggle("hidden", !editing);
+}
+
+function setEditingRoute(id, name) {
+  state.editingRouteId = id || null;
+  state.editingRouteName = id ? (name || "") : "";
+  renderEditingRoute();
+}
+
 function renderWaypoints() {
   waypointLayer.clearLayers();
   // Dashed preview of the hand-traced (manual) stretches, so tracing a
@@ -801,8 +877,15 @@ function renderWaypoints() {
   });
 
   const list = $("waypoint-list");
+  // Insert rows sit before the first pin, between every pair, and after
+  // the last pin, so a forgotten stop can be added in the middle without
+  // rebuilding the route. The armed row stays highlighted.
+  const insertRow = (at) => {
+    const active = state.insertAtIndex === at;
+    return `<li class="insert-row"><button class="insert-here-btn${active ? " active" : ""}" data-insert-at="${at}" aria-pressed="${active}">${active ? `挿入モード中：${insertPositionLabel(at)}に追加（もう一度押すとキャンセル）` : `＋ ここに追加（${insertPositionLabel(at)}）`}</button></li>`;
+  };
   list.innerHTML = state.waypoints.length
-    ? state.waypoints.map((wp, i) => `
+    ? insertRow(0) + state.waypoints.map((wp, i) => `
       <li><div class="card-row">
         <span class="card-main"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
           <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
@@ -812,11 +895,27 @@ function renderWaypoints() {
           <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
           <button class="btn small-btn danger" data-delete-wp="${i}">削除</button>
         </span>
-      </div></li>`).join("")
+      </div></li>${insertRow(i + 1)}`).join("")
     : `<li>まだ経由地がありません。地図をタップするか、場所を検索してください。</li>`;
+  list.querySelectorAll("[data-insert-at]").forEach((b) => b.addEventListener("click", () => {
+    const at = Number(b.dataset.insertAt);
+    if (state.insertAtIndex === at) {
+      cancelInsertMode();
+      toast("挿入モードをキャンセルしました");
+    } else {
+      startInsertMode(at);
+    }
+  }));
   list.querySelectorAll("[data-delete-wp]").forEach((b) => b.addEventListener("click", () => {
     snapshot();
-    state.waypoints.splice(Number(b.dataset.deleteWp), 1);
+    const index = Number(b.dataset.deleteWp);
+    state.waypoints.splice(index, 1);
+    // Keep an armed insert target pointing at the same gap.
+    if (state.insertAtIndex !== null && index < state.insertAtIndex) state.insertAtIndex -= 1;
+    if (state.insertAtIndex !== null) {
+      state.insertAtIndex = clampInsertIndex(state.insertAtIndex, state.waypoints.length);
+      renderInsertMode();
+    }
     invalidateRoute();
     renderWaypoints();
   }));
@@ -909,13 +1008,23 @@ function warnSnapOffset(distanceM) {
 
 async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom()), { warnOffset = false, askChoice = false } = {}) {
   const snapped = await snapPoint(point, maxSnapM, { askChoice });
-  if (!snapped) return false;
+  if (!snapped) return false; // insert mode stays armed so the user can retry
   snapshot();
-  state.waypoints.push({ lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "",
-    roadName: snapped.name || "", roadProfile: snapped.profile || "bike" });
+  const insertAt = state.insertAtIndex;
+  const waypoint = { lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "",
+    roadName: snapped.name || "", roadProfile: snapped.profile || "bike" };
+  state.waypoints = insertAt === null
+    ? [...state.waypoints, waypoint]
+    : insertWaypointAt(state.waypoints, insertAt, waypoint);
+  state.insertAtIndex = null;
+  renderInsertMode();
   invalidateRoute();
   renderWaypoints();
-  if (warnOffset) warnSnapOffset(snapped.distance);
+  if (insertAt !== null) {
+    toast(`${clampInsertIndex(insertAt, state.waypoints.length - 1) + 1}番目にピンを挿入しました。「ルート計算」を押してください`, 4500);
+  } else if (warnOffset) {
+    warnSnapOffset(snapped.distance);
+  }
   return true;
 }
 
@@ -927,9 +1036,18 @@ function addManualWaypoint(point) {
     return false;
   }
   snapshot();
-  state.waypoints.push({ lat: point.lat, lon: point.lon, name: "歩道・手動ピン", manual: true });
+  const insertAt = state.insertAtIndex;
+  const waypoint = { lat: point.lat, lon: point.lon, name: "歩道・手動ピン", manual: true };
+  state.waypoints = insertAt === null
+    ? [...state.waypoints, waypoint]
+    : insertWaypointAt(state.waypoints, insertAt, waypoint);
+  state.insertAtIndex = null;
+  renderInsertMode();
   invalidateRoute();
   renderWaypoints();
+  if (insertAt !== null) {
+    toast(`${clampInsertIndex(insertAt, state.waypoints.length - 1) + 1}番目に手動ピンを挿入しました。「ルート計算」を押してください`, 4500);
+  }
   return true;
 }
 
@@ -1018,9 +1136,10 @@ function fireLongPress(clientX, clientY) {
   hideLongPressIndicator();
   const ll = longPressLatLng(clientX, clientY);
   suppressMapClickPoint = { lat: ll.lat, lon: ll.lng };
+  const wasInserting = state.insertAtIndex !== null;
   if (addManualWaypoint({ lat: ll.lat, lon: ll.lng })) {
     setMode("manual"); // keep tracing with plain taps from here
-    toast("手動ピンを置きました。このままタップで続けられます", 4200);
+    if (!wasInserting) toast("手動ピンを置きました。このままタップで続けられます", 4200);
   }
 }
 
@@ -1105,6 +1224,11 @@ document.querySelectorAll(".tab").forEach((tab) => {
 
 function setMode(mode) {
   state.mode = mode;
+  if (mode === "check" && state.insertAtIndex !== null) {
+    state.insertAtIndex = null;
+    renderInsertMode();
+    renderWaypoints();
+  }
   $("mode-waypoint").classList.toggle("active", mode === "waypoint");
   $("mode-manual").classList.toggle("active", mode === "manual");
   $("mode-check").classList.toggle("active", mode === "check");
@@ -1123,14 +1247,12 @@ function setMode(mode) {
   }
   document.body.classList.toggle("manual-mode", mode === "manual");
   $("manual-mode-banner").classList.toggle("hidden", mode !== "manual");
-  const hint = mode === "waypoint"
-    ? "道をクリック／タップして経由地を追加（国道も選べます。歩道は右クリック・長押しで手動ピン）"
-    : mode === "manual"
-      ? "手動ピン：タップした場所にそのまま置かれます（歩道の上をタップしてなぞってください）"
-      : "地図をタップして歩道チェック地点を追加";
-  $("map-hint").textContent = hint;
-  $("fs-hint").textContent = hint;
+  renderInsertMode(); // also refreshes both hint lines (insert-aware)
 }
+$("insert-cancel-btn").addEventListener("click", () => {
+  cancelInsertMode();
+  toast("挿入モードをキャンセルしました");
+});
 $("mode-waypoint").addEventListener("click", () => setMode("waypoint"));
 $("mode-manual").addEventListener("click", () => setMode("manual"));
 $("mode-check").addEventListener("click", () => setMode("check"));
@@ -1141,6 +1263,12 @@ function doUndo() {
   const prev = state.undoStack.pop();
   if (!prev) { toast("戻せる操作がありません"); return; }
   Object.assign(state, JSON.parse(prev));
+  if (state.insertAtIndex !== null) {
+    state.insertAtIndex = clampInsertIndex(state.insertAtIndex, state.waypoints.length);
+  }
+  $("route-name").value = state.routeName || "";
+  renderInsertMode();
+  renderEditingRoute();
   renderWaypoints();
   drawRouteLine();
   renderRouteStats();
@@ -1182,6 +1310,11 @@ document.addEventListener("keydown", (e) => {
 $("clear-btn").addEventListener("click", () => {
   snapshot();
   state.waypoints = [];
+  state.insertAtIndex = null;
+  state.routeName = "";
+  $("route-name").value = "";
+  setEditingRoute(null, "");
+  renderInsertMode();
   invalidateRoute();
   renderWaypoints();
 });
@@ -1190,6 +1323,8 @@ $("reverse-btn").addEventListener("click", () => {
   if (state.waypoints.length < 2) return;
   snapshot();
   state.waypoints.reverse();
+  state.insertAtIndex = null;
+  renderInsertMode();
   invalidateRoute();
   renderWaypoints();
   toast("逆向きにしました。「ルート計算」を押してください");
@@ -1202,6 +1337,8 @@ $("loop-btn").addEventListener("click", () => {
   if (haversine(first, last) < 30) { toast("すでに周回になっています"); return; }
   snapshot();
   state.waypoints.push({ ...first, name: first.name ? `${first.name}（戻る）` : "" });
+  state.insertAtIndex = null;
+  renderInsertMode();
   invalidateRoute();
   renderWaypoints();
 });
@@ -1229,7 +1366,7 @@ async function doSearch() {
       ? results.map((r, i) => `
         <li><div class="card-row">
           <span class="card-main"><strong>${esc(r.name)}</strong><span class="sub">${esc(r.displayName)}</span></span>
-          <span class="card-actions"><button class="btn small-btn primary" data-add-result="${i}">経由地に追加</button></span>
+          <span class="card-actions"><button class="btn small-btn primary" data-add-result="${i}">${state.insertAtIndex !== null ? "ここへ挿入" : "経由地に追加"}</button></span>
         </div></li>`).join("")
       : `<li>岐阜県・愛知県の中で見つかりませんでした。別の名前で試してください。</li>`;
     list.querySelectorAll("[data-add-result]").forEach((b) => b.addEventListener("click", async () => {
@@ -1619,10 +1756,13 @@ function renderChecks() {
 // ---------------- Saved routes / GPX ----------------
 async function renderSavedRoutes() {
   const routes = visibleSyncRecords(await db.all("routes")).sort((a, b) => (b.savedAt || "").localeCompare(a.savedAt || ""));
+  if (state.editingRouteId && !routes.some((r) => r.id === state.editingRouteId)) {
+    setEditingRoute(null, "");
+  }
   $("saved-routes").innerHTML = routes.length
     ? routes.map((r) => `
       <li><div class="card-row">
-        <span class="card-main"><strong>${esc(r.name)}</strong>
+        <span class="card-main"><strong>${esc(r.name)}</strong>${state.editingRouteId === r.id ? ' <span class="manual-badge">編集中</span>' : ""}
           <span class="sub">${formatDistance(r.distanceM || 0)}${routeGainText(r)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・保存日 ${(r.savedAt || "").slice(0, 10)}</span></span>
         <span class="card-actions">
           <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
@@ -1644,6 +1784,9 @@ async function renderSavedRoutes() {
     state.durationS = r.durationS || 0;
     state.elevationProfile = r.elevationProfile || null;
     state.routeName = r.name;
+    state.insertAtIndex = null;
+    renderInsertMode();
+    setEditingRoute(r.id, r.name);
     $("route-name").value = r.name;
     if (r.style) $("route-style").value = r.style;
     if (r.avgSpeedKmh) { state.avgSpeedKmh = r.avgSpeedKmh; $("avg-speed").value = String(r.avgSpeedKmh); }
@@ -1652,7 +1795,8 @@ async function renderSavedRoutes() {
     renderRouteStats();
     if (state.elevationProfile) drawElevationChart(state.elevationProfile);
     if (state.geometry.length) map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
-    toast(`「${r.name}」を開きました`);
+    renderSavedRoutes();
+    toast(`「${r.name}」を編集中です。保存すると上書きできます（別名で保存も選べます）`, 4500);
   }));
   $("saved-routes").querySelectorAll("[data-share-route]").forEach((b) => b.addEventListener("click", async () => {
     const r = await db.get("routes", b.dataset.shareRoute);
@@ -1665,6 +1809,11 @@ async function renderSavedRoutes() {
   $("saved-routes").querySelectorAll("[data-delete-route]").forEach((b) => b.addEventListener("click", async () => {
     await db.put("routes", makeSyncTombstone(b.dataset.deleteRoute));
     syncManager.markDirty();
+    if (state.editingRouteId === b.dataset.deleteRoute) {
+      // The overwrite target is gone; keep the pins as a new route.
+      setEditingRoute(null, "");
+      toast("編集中のルートを削除しました。作成中のピンは新規ルートとして保存できます", 4500);
+    }
     renderSavedRoutes();
   }));
 }
@@ -1690,8 +1839,15 @@ function openSaveModal() {
   }
   const gain = state.elevationProfile
     ? `・獲得標高 ${Math.round(elevationGainLoss(state.elevationProfile.map((p) => p.ele)).gain)} m` : "";
+  const editing = !!state.editingRouteId;
+  $("save-modal-title").textContent = editing
+    ? `「${state.editingRouteName}」を上書き保存`
+    : "ルートに名前を付けて保存";
   $("save-modal-summary").textContent =
-    `${formatDistance(state.distanceM)}${gain}・経由地${state.waypoints.length}点`;
+    `${formatDistance(state.distanceM)}${gain}・経由地${state.waypoints.length}点` +
+    (editing ? "。上書きすると元のルートが置き換わります（名前の変更も反映されます）。元のルートを残すときは「別名で保存」を選んでください。" : "");
+  $("save-modal-confirm").textContent = editing ? "上書き保存" : "保存する";
+  $("save-modal-save-as").classList.toggle("hidden", !editing);
   const input = $("save-modal-name");
   input.value = $("route-name").value.trim() || state.routeName || suggestedRouteName();
   $("save-modal").classList.remove("hidden");
@@ -1699,36 +1855,69 @@ function openSaveModal() {
 }
 function closeSaveModal() { $("save-modal").classList.add("hidden"); }
 
-async function saveCurrentRoute(name) {
+async function saveCurrentRoute(name, { overwrite = false } = {}) {
   const gainM = state.elevationProfile
     ? Math.round(elevationGainLoss(state.elevationProfile.map((p) => p.ele)).gain) : null;
-  const now = new Date().toISOString();
-  await db.put("routes", {
-    id: newId("route"), name,
-    waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
-    distanceM: state.distanceM, durationS: state.durationS, gainM,
-    elevationProfile: state.elevationProfile, style: $("route-style").value,
-    avgSpeedKmh: state.avgSpeedKmh,
-    savedAt: now,
-    updatedAt: now,
+  let existing = null;
+  if (overwrite) {
+    if (!state.editingRouteId) {
+      toast("上書き先のルートがありません。「別名で保存」を使ってください", 4500);
+      return false;
+    }
+    existing = await db.get("routes", state.editingRouteId);
+    if (!existing || existing.deleted) {
+      setEditingRoute(null, "");
+      toast("上書き先のルートが見つかりませんでした。「別名で保存」を使ってください", 5000);
+      renderSavedRoutes();
+      return false;
+    }
+  }
+  // Overwrite keeps the same id + savedAt and advances updatedAt, so the
+  // sync merge treats it as the newest copy of the same route instead of
+  // creating a duplicate on other devices.
+  const record = buildSavedRouteRecord({
+    existing,
+    id: newId("route"),
+    name,
+    now: new Date(),
+    fields: {
+      waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
+      distanceM: state.distanceM, durationS: state.durationS, gainM,
+      elevationProfile: state.elevationProfile, style: $("route-style").value,
+      avgSpeedKmh: state.avgSpeedKmh,
+    },
   });
+  await db.put("routes", record);
   syncManager.markDirty();
   state.routeName = name;
   $("route-name").value = name;
+  // From here the saved record is the editing target, so the next save
+  // can overwrite it (or still save under another name).
+  setEditingRoute(record.id, name);
   renderSavedRoutes();
-  toast(syncManager.getState().user
-    ? `「${name}」を保存しました（自動同期します）`
-    : `「${name}」を端末に保存しました`);
+  toast(overwrite
+    ? `「${name}」へ上書き保存しました${syncManager.getState().user ? "（自動同期します）" : ""}`
+    : syncManager.getState().user
+      ? `「${name}」を保存しました（自動同期します）`
+      : `「${name}」を端末に保存しました`);
+  return true;
 }
 
 $("save-route-open-btn").addEventListener("click", openSaveModal);
+$("save-route-as-open-btn").addEventListener("click", openSaveModal);
 $("save-route-btn").addEventListener("click", openSaveModal);
+$("save-route-as-btn").addEventListener("click", openSaveModal);
 $("save-modal-cancel").addEventListener("click", closeSaveModal);
 $("save-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeSaveModal(); });
 $("save-modal-confirm").addEventListener("click", async () => {
   const name = $("save-modal-name").value.trim() || suggestedRouteName();
   closeSaveModal();
-  await saveCurrentRoute(name);
+  await saveCurrentRoute(name, { overwrite: !!state.editingRouteId });
+});
+$("save-modal-save-as").addEventListener("click", async () => {
+  const name = $("save-modal-name").value.trim() || suggestedRouteName();
+  closeSaveModal();
+  await saveCurrentRoute(name, { overwrite: false });
 });
 $("save-modal-name").addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("save-modal-confirm").click();
@@ -1838,6 +2027,9 @@ async function applyPendingImport(save) {
   if (!route) return;
   snapshot();
   state.waypoints = route.waypoints;
+  state.insertAtIndex = null;
+  renderInsertMode();
+  setEditingRoute(null, ""); // shared routes start as new, never overwrite
   state.routeName = route.name;
   $("route-name").value = route.name;
   $("route-style").value = route.style;
@@ -1877,6 +2069,10 @@ $("import-gpx").addEventListener("change", async (e) => {
   const inArea = points.filter(inTargetBbox);
   if (inArea.length < 2) { toast("岐阜県・愛知県内のGPXポイントが見つかりませんでした"); return; }
   snapshot();
+  state.insertAtIndex = null;
+  renderInsertMode();
+  setEditingRoute(null, "");
+  state.routeName = name || "";
   state.waypoints = sampleAlongPath(inArea, Math.min(30, inArea.length)).map((p) => ({ lat: p.lat, lon: p.lon, name: "" }));
   state.geometry = inArea;
   state.distanceM = pathDistance(inArea);
@@ -2642,6 +2838,8 @@ async function init() {
   $("data-saver").checked = state.dataSaver;
   applyDataSaver();
   state.checks = visibleSyncRecords(await db.all("checks"));
+  renderInsertMode();
+  renderEditingRoute();
   renderWaypoints();
   renderChecks();
   renderSavedRoutes();
