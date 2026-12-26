@@ -7,10 +7,10 @@ import {
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-} from "./core.js?v=19";
-import { db, newId, getSetting, setSetting } from "./db.js?v=19";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=19";
-import { createSyncManager } from "./sync.js?v=19";
+} from "./core.js?v=20";
+import { db, newId, getSetting, setSetting } from "./db.js?v=20";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=20";
+import { createSyncManager } from "./sync.js?v=20";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -68,17 +68,33 @@ function renderSyncState(syncState) {
   if (!account || !status) return;
   const user = syncState.user;
   const restoring = !user && syncState.status === "loading";
+  const providerLabel = user?.provider === "password" ? "メール方式"
+    : user?.provider === "google.com" ? "Google方式" : "";
   account.textContent = user
-    ? `ログイン中: ${user.displayName || user.email || "Googleアカウント"}${user.displayName && user.email ? `（${user.email}）` : ""}`
+    ? `ログイン中: ${user.displayName || user.email || "アカウント"}${user.displayName && user.email ? `（${user.email}）` : ""}${providerLabel ? `・${providerLabel}` : ""}`
     : restoring ? "ログイン状態を確認しています…" : "未ログイン";
   const last = syncState.lastSyncAt
     ? ` 最終同期: ${new Date(syncState.lastSyncAt).toLocaleString("ja-JP")}`
     : "";
   status.textContent = `${syncState.message}${last}`;
-  // Hide the login button while a previous session is being restored,
-  // so an update never looks like a forced re-login.
-  $("sync-login-btn").classList.toggle("hidden", !!user || restoring);
-  $("sync-login-btn").disabled = syncState.status === "loading";
+  // Hide login controls while a previous session is being restored, so
+  // an update never looks like a forced re-login. Email + app-specific
+  // password is primary; Google popup is desktop-only and is hidden in
+  // an installed PWA, where redirect sign-in cannot work.
+  const standalone = window.matchMedia?.("(display-mode: standalone)")?.matches ||
+    window.navigator.standalone === true;
+  $("sync-email-form").classList.toggle("hidden", !!user || restoring);
+  $("sync-login-btn").classList.toggle("hidden", !!user || restoring || standalone);
+  $("sync-google-note").classList.toggle("hidden", !!user || restoring);
+  $("sync-google-note").textContent = standalone
+    ? "ホーム画面アプリではGoogleログインは使えないため表示していません。上のメールアドレス＋専用パスワード方式を使ってください。"
+    : "Googleログインはパソコン向けの補助です。ホーム画面に追加したアプリでは、上のメールアドレス＋専用パスワード方式を使ってください。";
+  const authBusy = syncState.status === "loading";
+  for (const id of ["sync-login-btn", "sync-email-submit", "sync-reset-btn",
+    "sync-mode-login", "sync-mode-register", "sync-email", "sync-password",
+    "sync-password-confirm"]) {
+    $(id).disabled = authBusy;
+  }
   $("sync-now-btn").classList.toggle("hidden", !user);
   $("sync-now-btn").disabled = syncState.status === "syncing" || syncState.status === "loading";
   $("sync-now-btn").textContent = syncState.status === "error" || syncState.status === "pending"
@@ -2419,6 +2435,48 @@ $("data-saver").addEventListener("change", async (e) => {
   toast(state.dataSaver ? "データ節約モード ON" : "データ節約モード OFF");
 });
 
+let syncAuthMode = "login"; // "login" | "register"
+function setSyncAuthMode(mode) {
+  syncAuthMode = mode;
+  const register = mode === "register";
+  $("sync-mode-login").classList.toggle("primary", !register);
+  $("sync-mode-register").classList.toggle("primary", register);
+  $("sync-mode-login").setAttribute("aria-pressed", String(!register));
+  $("sync-mode-register").setAttribute("aria-pressed", String(register));
+  $("sync-password").autocomplete = register ? "new-password" : "current-password";
+  $("sync-password").minLength = register ? 8 : 1;
+  $("sync-password-confirm-field").classList.toggle("hidden", !register);
+  $("sync-password-confirm").required = register;
+  $("sync-register-note").classList.toggle("hidden", !register);
+  $("sync-email-submit").textContent = register ? "新規登録（アカウント作成）" : "ログイン";
+}
+$("sync-mode-login").addEventListener("click", () => setSyncAuthMode("login"));
+$("sync-mode-register").addEventListener("click", () => setSyncAuthMode("register"));
+setSyncAuthMode("login");
+
+$("sync-email-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const email = $("sync-email").value.trim();
+  const password = $("sync-password").value;
+  if (syncAuthMode === "register") {
+    if (password.length < 8) { toast("パスワードは8文字以上にしてください。"); return; }
+    if (password !== $("sync-password-confirm").value) {
+      toast("確認用パスワードが一致しません。もう一度入力してください。");
+      return;
+    }
+  }
+  const ok = syncAuthMode === "register"
+    ? await syncManager.registerWithEmail(email, password)
+    : await syncManager.loginWithEmail(email, password);
+  if (ok) {
+    // Never keep the password in the page after a successful sign-in.
+    $("sync-password").value = "";
+    $("sync-password-confirm").value = "";
+  }
+});
+$("sync-reset-btn").addEventListener("click", async () => {
+  await syncManager.sendPasswordReset($("sync-email").value.trim());
+});
 $("sync-login-btn").addEventListener("click", () => { void syncManager.login().catch(() => {}); });
 $("sync-now-btn").addEventListener("click", () => { void syncManager.syncNow(); });
 $("sync-logout-btn").addEventListener("click", () => { void syncManager.logout(); });

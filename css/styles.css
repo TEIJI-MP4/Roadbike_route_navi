@@ -589,6 +589,17 @@ body.nav-active .manual-mode-banner { display: none; }
 }
 .sync-account { font-weight: 700; margin: 0 0 4px; overflow-wrap: anywhere; }
 .sync-card .note { margin: 6px 0; }
+/* v20: email + app-specific password login (primary on iOS PWA) */
+.sync-email-form { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+.sync-mode-toggle { display: flex; flex-wrap: wrap; gap: 8px; }
+.sync-field { display: flex; flex-direction: column; gap: 5px; font-weight: 700; }
+.sync-field input {
+  width: 100%; box-sizing: border-box; padding: 11px 12px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  font-size: 16px; font-weight: 400; /* 16px prevents iOS focus zoom */
+}
+.sync-field input:focus { border-color: var(--sky); outline: none; box-shadow: 0 0 0 3px rgba(41,182,232,.2); }
+.sync-email-form .toolbar { margin: 2px 0 0; }
 
 /* v18: free-ride recording (no route required) */
 .free-ride-card, .route-nav-card {

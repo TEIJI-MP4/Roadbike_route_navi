@@ -2,15 +2,19 @@
 //
 // Local-first rules:
 // - The app is fully usable signed out. This module does not download the
-//   Firebase SDK at startup unless the user previously enabled sync or is
-//   returning from a redirect sign-in.
+//   Firebase SDK at startup unless the user previously enabled sync.
+// - Primary sign-in is email + an app-specific password. The password is
+//   sent only to Firebase over HTTPS and is never stored by this app or in
+//   localStorage; Firebase stores it hashed. Google popup sign-in remains
+//   as a desktop fallback. Redirect sign-in is not used: it fails in
+//   storage-partitioned environments such as an installed iOS PWA.
 // - IndexedDB remains the device's source of truth. Firestore copies live
 //   only under users/{uid}/routes|rides|checks, where the deployed rules
 //   allow just that signed-in user to read/write.
 // - Deletes are tombstones (see core.js), merges are by id + updatedAt,
 //   and signing out never deletes local data.
-import { db } from "./db.js?v=19";
-import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=19";
+import { db } from "./db.js?v=20";
+import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=20";
 
 // Public web configuration (not a private key). Access control comes from
 // Firebase Authentication, the authorized-domain list, and Firestore rules.
@@ -117,6 +121,29 @@ function friendlyError(err) {
   if (code.includes("unauthorized-domain")) {
     return "このドメインはFirebaseの承認済みドメインに登録されていません。";
   }
+  if (code.includes("invalid-email") || code.includes("missing-email")) {
+    return "メールアドレスの形式を確認してください。";
+  }
+  if (code.includes("weak-password")) {
+    return "パスワードは8文字以上にしてください。";
+  }
+  if (code.includes("email-already-in-use")) {
+    return "このメールアドレスは登録済みの可能性があります。「ログイン」から入るか、パスワードを忘れた場合は再設定メールを使ってください。";
+  }
+  if (code.includes("invalid-credential") || code.includes("wrong-password") ||
+      code.includes("user-not-found") || code.includes("invalid-login-credentials")) {
+    // Deliberately generic: do not reveal whether the account exists.
+    return "メールアドレスまたはパスワードが正しくありません。入力内容を確認してください。初めての場合は「新規登録（アカウント作成）」から登録してください。";
+  }
+  if (code.includes("too-many-requests")) {
+    return "試行回数が多いため、一時的に制限されています。少し待ってからもう一度お試しください。";
+  }
+  if (code.includes("operation-not-allowed")) {
+    return "メールアドレス＋パスワード方式がまだ有効になっていません。時間をおいてもう一度お試しください。";
+  }
+  if (code.includes("user-disabled")) {
+    return "このアカウントは利用できません。";
+  }
   if (code.includes("popup-closed") || code.includes("cancelled-popup")) {
     return "ログインがキャンセルされました。";
   }
@@ -124,7 +151,7 @@ function friendlyError(err) {
 }
 
 export function createSyncManager({ onState = () => {}, onDataChanged = () => {}, toast = () => {} } = {}) {
-  const restoringSession = !!(storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY));
+  const restoringSession = !!storageGet(ENABLED_KEY);
   const state = {
     // If sync was enabled before (e.g. before an app update), start in
     // "loading" so the UI never flashes "未ログイン" / a login button
@@ -172,7 +199,7 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
   async function ensureFirebase() {
     if (sdk) return sdk;
     if (sdkPromise) return sdkPromise;
-    emit({ status: "loading", message: storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY) ? "ログイン状態を確認しています…" : "Googleログインを準備しています…" });
+    emit({ status: "loading", message: storageGet(ENABLED_KEY) ? "ログイン状態を確認しています…" : "ログインを準備しています…" });
     sdkPromise = (async () => {
       const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
       const [appMod, authMod, firestoreMod] = await Promise.all([
@@ -219,23 +246,13 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
       // signed-out judgement is made.
       try { await auth.authStateReady?.(); } catch { /* listener still reports */ }
 
-      if (storageGet(REDIRECT_KEY)) {
-        try {
-          await authMod.getRedirectResult(auth);
-        } catch (err) {
-          emit({ status: "error", message: friendlyError(err) });
-          toast(friendlyError(err), 6000);
-        } finally {
-          storageSet(REDIRECT_KEY, null);
-        }
-      }
       return sdk;
     })();
     try {
       return await sdkPromise;
     } catch (err) {
       sdkPromise = null;
-      emit({ status: "error", message: `Googleログインを読み込めませんでした。${friendlyError(err)}` });
+      emit({ status: "error", message: `ログインを読み込めませんでした。${friendlyError(err)}` });
       throw err;
     }
   }
@@ -260,6 +277,7 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
       uid: user.uid,
       displayName: user.displayName || "",
       email: user.email || "",
+      provider: user.providerData?.[0]?.providerId || "",
     };
 
     // Guard against uploading this device's routes/history into a
@@ -268,7 +286,7 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
     if (lastUid && lastUid !== user.uid && accountCheckUid !== user.uid) {
       accountCheckUid = user.uid;
       const ok = window.confirm(
-        "前回と違うGoogleアカウントでログインしています。\n" +
+        "前回と違うアカウントでログインしています。\n" +
         "この端末の保存ルート・走行履歴・歩道チェックを、このアカウントへ同期しますか？\n" +
         "キャンセルすると同期せずにログアウトします。端末内のデータは消えません。"
       );
@@ -331,12 +349,12 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
 
   async function syncNow() {
     if (!state.user) {
-      if (storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY)) {
+      if (storageGet(ENABLED_KEY)) {
         await ensureFirebase();
         await authReadyPromise;
       }
       if (!state.user) {
-        emit({ status: "signed-out", message: "同期するにはGoogleでログインしてください。" });
+        emit({ status: "signed-out", message: "同期するにはログインしてください。" });
         return false;
       }
     }
@@ -464,50 +482,116 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
     if (state.user) scheduleSync(700);
   }
 
-  async function login() {
-    await ensureFirebase();
-    if (state.user) {
-      await syncNow();
-      return;
+  function normalizeEmail(email) {
+    return String(email || "").trim();
+  }
+
+  function validateEmailPassword(email, password, { register = false } = {}) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error("メールアドレスの形式を確認してください。");
     }
-    const { GoogleAuthProvider, signInWithPopup, signInWithRedirect } = sdk.authMod;
-    const provider = new GoogleAuthProvider();
-    // No prompt:"select_account": if Google is already signed in, return
-    // without an account chooser. Switching accounts is done by logging
-    // out first.
-    const standalone = window.matchMedia?.("(display-mode: standalone)")?.matches ||
-      window.navigator.standalone === true;
+    if (!password) throw new Error("パスワードを入力してください。");
+    if (register && password.length < 8) {
+      throw new Error("パスワードは8文字以上にしてください。");
+    }
+  }
 
-    const redirect = async () => {
-      storageSet(ENABLED_KEY, "1");
-      storageSet(REDIRECT_KEY, "1");
-      emit({ status: "loading", message: "Googleのログイン画面へ移動します…" });
-      await signInWithRedirect(auth, provider);
-    };
+  function reportAuthError(err) {
+    const message = friendlyError(err);
+    emit({ status: "error", user: null, message });
+    toast(message, 7000);
+    return false;
+  }
 
+  // Email + app-specific password: the primary method, and the one that
+  // works inside an installed iOS PWA. The password goes only to Firebase
+  // over HTTPS; this app never stores it.
+  async function loginWithEmail(email, password) {
+    const normalized = normalizeEmail(email);
     try {
-      // Installed PWAs (especially iOS) often cannot complete a popup
-      // flow, so go straight to redirect there. Ordinary browsers try
-      // popup first and fall back to redirect if it is blocked.
-      if (standalone) {
-        await redirect();
-        return;
-      }
-      emit({ status: "loading", message: "Googleのログイン画面を開いています…" });
-      await signInWithPopup(auth, provider);
+      validateEmailPassword(normalized, password);
+      await ensureFirebase();
+      if (state.user) { await syncNow(); return true; }
+      emit({ status: "loading", message: "ログインしています…" });
+      await sdk.authMod.signInWithEmailAndPassword(auth, normalized, password);
       storageSet(ENABLED_KEY, "1");
+      return true;
+    } catch (err) {
+      return reportAuthError(err);
+    }
+  }
+
+  async function registerWithEmail(email, password) {
+    const normalized = normalizeEmail(email);
+    try {
+      validateEmailPassword(normalized, password, { register: true });
+      await ensureFirebase();
+      if (state.user) { await syncNow(); return true; }
+      emit({ status: "loading", message: "アカウントを作成しています…" });
+      await sdk.authMod.createUserWithEmailAndPassword(auth, normalized, password);
+      storageSet(ENABLED_KEY, "1");
+      toast("アカウントを作成してログインしました。");
+      return true;
+    } catch (err) {
+      return reportAuthError(err);
+    }
+  }
+
+  async function sendPasswordReset(email) {
+    const normalized = normalizeEmail(email);
+    try {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+        throw new Error("再設定メールを送るメールアドレスを入力してください。");
+      }
+      await ensureFirebase();
+      emit({ status: "loading", message: "パスワード再設定メールを送信しています…" });
+      await sdk.authMod.sendPasswordResetEmail(auth, normalized);
     } catch (err) {
       const code = String(err?.code || "");
-      if ([
-        "auth/popup-blocked",
-        "auth/operation-not-supported-in-this-environment",
-        "auth/web-storage-unsupported",
-      ].includes(code)) {
-        await redirect();
-        return;
+      // Do not reveal whether the address is registered.
+      if (!code.includes("user-not-found") && !code.includes("invalid-credential")) {
+        return reportAuthError(err);
       }
-      emit({ status: "error", message: friendlyError(err) });
-      toast(friendlyError(err), 6000);
+    }
+    const message = "登録されているメールアドレスの場合、パスワード再設定メールを送信しました。受信トレイ（迷惑メールフォルダも）を確認してください。";
+    emit({ status: state.user ? state.status : "signed-out", message });
+    toast(message, 7000);
+    return true;
+  }
+
+  // Google sign-in is a desktop fallback only, popup-only. Redirect
+  // sign-in fails with "missing initial state" in storage-partitioned
+  // environments (installed iOS PWA), so it is never used.
+  async function login() {
+    const standalone = window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      window.navigator.standalone === true;
+    if (standalone) {
+      const message = "ホーム画面アプリではGoogleログインが使えません。メールアドレス＋このアプリ専用パスワードでログインしてください。";
+      emit({ status: "error", message });
+      toast(message, 7000);
+      return false;
+    }
+    try {
+      await ensureFirebase();
+      if (state.user) { await syncNow(); return true; }
+      const provider = new sdk.authMod.GoogleAuthProvider();
+      // No prompt:"select_account": if Google is already signed in, return
+      // without an account chooser. Switching accounts is done by logging
+      // out first.
+      emit({ status: "loading", message: "Googleのログイン画面を開いています…" });
+      await sdk.authMod.signInWithPopup(auth, provider);
+      storageSet(ENABLED_KEY, "1");
+      return true;
+    } catch (err) {
+      const code = String(err?.code || "");
+      if (["auth/popup-blocked", "auth/operation-not-supported-in-this-environment",
+        "auth/web-storage-unsupported"].includes(code)) {
+        const message = "Googleログインを開けませんでした。メールアドレス＋このアプリ専用パスワードでログインしてください。";
+        emit({ status: "error", message });
+        toast(message, 7000);
+        return false;
+      }
+      return reportAuthError(err);
     }
   }
 
@@ -549,10 +633,13 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
         });
       }
     });
+    // Legacy redirect sign-in is no longer used; drop its flag so a stale
+    // pending redirect can never affect startup.
+    storageSet(REDIRECT_KEY, null);
     emit({});
-    // Data saving: only restore a previous session / finish a redirect.
-    // A signed-out first visit downloads no Firebase SDK at all.
-    if (storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY)) {
+    // Data saving: only restore a previous session. A signed-out first
+    // visit downloads no Firebase SDK at all.
+    if (storageGet(ENABLED_KEY)) {
       try {
         await ensureFirebase();
         await authReadyPromise;
@@ -562,5 +649,5 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
     }
   }
 
-  return { init, login, logout, syncNow, markDirty, getState: () => ({ ...state }) };
+  return { init, login, loginWithEmail, registerWithEmail, sendPasswordReset, logout, syncNow, markDirty, getState: () => ({ ...state }) };
 }
