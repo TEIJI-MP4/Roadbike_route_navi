@@ -7,10 +7,10 @@ import {
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-} from "./core.js?v=18";
-import { db, newId, getSetting, setSetting } from "./db.js?v=18";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=18";
-import { createSyncManager } from "./sync.js?v=18";
+} from "./core.js?v=19";
+import { db, newId, getSetting, setSetting } from "./db.js?v=19";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=19";
+import { createSyncManager } from "./sync.js?v=19";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -67,14 +67,17 @@ function renderSyncState(syncState) {
   const status = $("sync-status");
   if (!account || !status) return;
   const user = syncState.user;
+  const restoring = !user && syncState.status === "loading";
   account.textContent = user
     ? `ログイン中: ${user.displayName || user.email || "Googleアカウント"}${user.displayName && user.email ? `（${user.email}）` : ""}`
-    : "未ログイン";
+    : restoring ? "ログイン状態を確認しています…" : "未ログイン";
   const last = syncState.lastSyncAt
     ? ` 最終同期: ${new Date(syncState.lastSyncAt).toLocaleString("ja-JP")}`
     : "";
   status.textContent = `${syncState.message}${last}`;
-  $("sync-login-btn").classList.toggle("hidden", !!user);
+  // Hide the login button while a previous session is being restored,
+  // so an update never looks like a forced re-login.
+  $("sync-login-btn").classList.toggle("hidden", !!user || restoring);
   $("sync-login-btn").disabled = syncState.status === "loading";
   $("sync-now-btn").classList.toggle("hidden", !user);
   $("sync-now-btn").disabled = syncState.status === "syncing" || syncState.status === "loading";

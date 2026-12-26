@@ -9,8 +9,8 @@
 //   allow just that signed-in user to read/write.
 // - Deletes are tombstones (see core.js), merges are by id + updatedAt,
 //   and signing out never deletes local data.
-import { db } from "./db.js?v=18";
-import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=18";
+import { db } from "./db.js?v=19";
+import { mergeSyncRecords, normalizeSyncRecord } from "./core.js?v=19";
 
 // Public web configuration (not a private key). Access control comes from
 // Firebase Authentication, the authorized-domain list, and Firestore rules.
@@ -124,10 +124,16 @@ function friendlyError(err) {
 }
 
 export function createSyncManager({ onState = () => {}, onDataChanged = () => {}, toast = () => {} } = {}) {
+  const restoringSession = !!(storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY));
   const state = {
-    status: "signed-out", // signed-out | loading | syncing | synced | pending | error
+    // If sync was enabled before (e.g. before an app update), start in
+    // "loading" so the UI never flashes "未ログイン" / a login button
+    // while Firebase restores the persisted session.
+    status: restoringSession ? "loading" : "signed-out",
     user: null,
-    message: "未ログインです。ログインしなくても全機能を使えます。",
+    message: restoringSession
+      ? "ログイン状態を確認しています…"
+      : "未ログインです。ログインしなくても全機能を使えます。",
     lastSyncAt: null,
     pending: false,
   };
@@ -166,7 +172,7 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
   async function ensureFirebase() {
     if (sdk) return sdk;
     if (sdkPromise) return sdkPromise;
-    emit({ status: "loading", message: "Googleログインを準備しています…" });
+    emit({ status: "loading", message: storageGet(ENABLED_KEY) || storageGet(REDIRECT_KEY) ? "ログイン状態を確認しています…" : "Googleログインを準備しています…" });
     sdkPromise = (async () => {
       const base = `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}`;
       const [appMod, authMod, firestoreMod] = await Promise.all([
@@ -175,12 +181,22 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
         import(`${base}/firebase-firestore.js`),
       ]);
       const app = appMod.initializeApp(FIREBASE_CONFIG);
-      auth = authMod.getAuth(app);
+      // Durable persistence from the very first initialization, so an app
+      // update / service-worker reload never loses the session. Do NOT
+      // call setPersistence() after getAuth(): switching the persistence
+      // backend after initialization can drop the restored user and force
+      // a fresh sign-in on every version update.
+      try {
+        auth = authMod.initializeAuth(app, {
+          persistence: [authMod.indexedDBLocalPersistence, authMod.browserLocalPersistence],
+          popupRedirectResolver: authMod.browserPopupRedirectResolver,
+        });
+      } catch {
+        // Auth was already initialized (e.g. hot reload): reuse it.
+        auth = authMod.getAuth(app);
+      }
       firestore = firestoreMod.getFirestore(app);
       sdk = { appMod, authMod, firestoreMod, app };
-      try {
-        await authMod.setPersistence(auth, authMod.browserLocalPersistence);
-      } catch { /* default persistence is already local in browsers */ }
 
       authReadyPromise = new Promise((resolve) => { resolveAuthReady = resolve; });
       let firstAuthEvent = true;
@@ -198,6 +214,10 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
           resolveAuthReady?.(null);
         }
       });
+
+      // Wait until the persisted session has been restored before any
+      // signed-out judgement is made.
+      try { await auth.authStateReady?.(); } catch { /* listener still reports */ }
 
       if (storageGet(REDIRECT_KEY)) {
         try {
@@ -452,7 +472,9 @@ export function createSyncManager({ onState = () => {}, onDataChanged = () => {}
     }
     const { GoogleAuthProvider, signInWithPopup, signInWithRedirect } = sdk.authMod;
     const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
+    // No prompt:"select_account": if Google is already signed in, return
+    // without an account chooser. Switching accounts is done by logging
+    // out first.
     const standalone = window.matchMedia?.("(display-mode: standalone)")?.matches ||
       window.navigator.standalone === true;
 
