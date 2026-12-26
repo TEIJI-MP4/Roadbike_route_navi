@@ -131,7 +131,7 @@ npm test
 
 | 用途 | サービス | メモ |
 | --- | --- | --- |
-| 地図 | OpenFreeMap Liberty（OpenFreeMap © OpenMapTiles Data from OpenStreetMap、ODbL）を淡色・青灰色に調整し、MapLibre GLで表示。レイヤーボタンで淡色（Positron）へ切替可。読み込めない場合はOpenStreetMap Japanラスタへ自動フォールバック（© OpenStreetMap contributors） | APIキー不要。表示した範囲のベクタータイル等だけ取得し端末にキャッシュ（最大400件）。Retina描画はせず、一括取得・プリフェッチはしません |
+| 地図 | OpenFreeMap Liberty（OpenFreeMap © OpenMapTiles Data from OpenStreetMap、ODbL）を淡色・青灰色に調整し、MapLibre GLで表示。レイヤーボタンで標準→淡色（Positron）→ラスタの順に手動切替可。ベクター地図が7秒以内に描画完了しない場合（スタイルエラー・WebGL不可・タイル未着）はOpenStreetMap Japanラスタへ自動フォールバックし、画面にその旨を表示します（© OpenStreetMap contributors） | APIキー不要。表示した範囲のベクタータイル等だけ取得し端末にキャッシュ（最大400件）。スタイルJSONはネットワーク優先で取得し、古いスタイルが残らないようにしています。Retina描画はせず、一括取得・プリフェッチはしません |
 | 場所検索 | Nominatim | 利用ポリシーに従い約1回/秒以下に制限し、結果をキャッシュ。検索結果は岐阜県・愛知県のみ表示 |
 | 自転車ルート計算・道へのスナップ | FOSSGIS OSRM（routed-bike） | 公開デモサーバー。妥当な非商用利用が前提。全通信にタイムアウト付き |
 | コンビニ・トイレ | Overpass API | ボタン操作時のみ、結果をキャッシュ |

@@ -94,7 +94,7 @@ const map = L.map("map", {
   maxBounds: [[TARGET_BBOX.minLat - 0.15, TARGET_BBOX.minLon - 0.15], [TARGET_BBOX.maxLat + 0.15, TARGET_BBOX.maxLon + 0.15]],
   zoomControl: true,
 });
-map.zoomControl.setPosition("bottomright");
+map.zoomControl.setPosition("bottomleft"); // right side is for the FAB column
 map.attributionControl.setPrefix(false);
 map.attributionControl.addAttribution(
   '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ' +
@@ -130,15 +130,18 @@ function modernizeMapStyle(style, pale = false) {
     if (textField && JSON.stringify(textField).includes('"name"') && !id.includes("shield")) {
       layer.layout["text-field"] = ["coalesce", ["get", "name:ja"], ["get", "name"], ["get", "name_en"]];
     }
-    if (id === "background") setPaint(layer, "background-color", pale ? "#f7f9fa" : "#f2f3f5");
-    else if (id === "water") setPaint(layer, "fill-color", pale ? "#c7e6f5" : "#aadcf5");
-    else if (id.startsWith("waterway")) setPaint(layer, "line-color", "#8fcbe8");
-    else if (id === "park") { setPaint(layer, "fill-color", "#c9e7c0"); setPaint(layer, "fill-opacity", 0.75); }
+    // NOTE: guard every paint property by layer type. Setting e.g.
+    // line-color on the symbol layer "waterway_line_label" makes MapLibre
+    // reject the whole style and the map renders blank.
+    if (id === "background" && layer.type === "background") setPaint(layer, "background-color", pale ? "#f7f9fa" : "#f2f3f5");
+    else if (id === "water" && layer.type === "fill") setPaint(layer, "fill-color", pale ? "#c7e6f5" : "#aadcf5");
+    else if (id.startsWith("waterway") && layer.type === "line") setPaint(layer, "line-color", "#8fcbe8");
+    else if (id === "park" && layer.type === "fill") { setPaint(layer, "fill-color", "#c9e7c0"); setPaint(layer, "fill-opacity", 0.75); }
     else if (id.includes("wood") || id.includes("grass") || id.includes("cemetery") || id.includes("pitch") || id.includes("track")) {
       if (layer.type === "fill") setPaint(layer, "fill-color", "#d9efcf");
-    } else if (id.includes("residential")) setPaint(layer, "fill-color", pale ? "#f5f5f2" : "#f5f1e8");
-    else if (id.includes("hospital")) setPaint(layer, "fill-color", "#fde7ef");
-    else if (id.includes("school")) setPaint(layer, "fill-color", "#eef3d8");
+    } else if (id.includes("residential") && layer.type === "fill") setPaint(layer, "fill-color", pale ? "#f5f5f2" : "#f5f1e8");
+    else if (id.includes("hospital") && layer.type === "fill") setPaint(layer, "fill-color", "#fde7ef");
+    else if (id.includes("school") && layer.type === "fill") setPaint(layer, "fill-color", "#eef3d8");
     else if (id.startsWith("building")) {
       if (layer.type === "fill") {
         setPaint(layer, "fill-color", pale ? "#eceff1" : "#e9e7e1");
@@ -198,45 +201,106 @@ async function loadMapStyle(name) {
   }
 }
 
-function addRasterFallback() {
-  if (baseLayer) return;
+// Basemap watchdog: never leave a blank map. If the vector map does not
+// finish loading (style error, WebGL failure, tiles never arrive) within
+// MAP_LOAD_TIMEOUT_MS, swap in OSM Japan raster tiles and tell the user.
+// The layer button cycles 標準ベクター -> 淡色ベクター -> ラスタ -> 標準…
+const MAP_LOAD_TIMEOUT_MS = 7000;
+let baseKind = null; // "vector" | "raster"
+let baseGeneration = 0; // invalidates watchdogs of replaced layers
+
+function setMapStatus(text) {
+  const el = $("map-status");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("hidden", !text);
+}
+
+function removeBaseLayer() {
+  if (baseLayer) { map.removeLayer(baseLayer); baseLayer = null; }
+  baseKind = null;
+}
+
+function addRasterFallback(reason) {
+  baseGeneration++;
+  removeBaseLayer();
   baseLayer = L.tileLayer("https://tile.openstreetmap.jp/styles/osm-bright-ja/{z}/{x}/{y}.png", {
     maxZoom: 18,
     detectRetina: false, // retina tiles double data use; keep off
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
+  baseKind = "raster";
+  $("layer-btn")?.setAttribute("aria-pressed", "false");
+  setMapStatus("ラスタ地図で表示中（レイヤーボタンで切替）");
+  if (reason) toast(reason);
 }
 
-async function addVectorBaseMap() {
+// Resolves true once the GL map has rendered (idle), false on error/timeout.
+function watchGlMap(glMap, generation) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
+    const timer = setTimeout(() => finish(false), MAP_LOAD_TIMEOUT_MS);
+    glMap.once("idle", () => finish(true));
+    glMap.on("error", (e) => {
+      console.warn("basemap", e?.error?.message || e);
+      // Errors before the first render (invalid style, source failure)
+      // mean a blank map: fail fast. Later tile hiccups are tolerated.
+      if (!glMap.loaded()) finish(false);
+    });
+    // A replaced layer must not resolve the new layer's watchdog.
+    const stale = setInterval(() => {
+      if (generation !== baseGeneration) { clearInterval(stale); finish(true); }
+      if (done) clearInterval(stale);
+    }, 500);
+  });
+}
+
+async function addVectorBaseMap(name = mapStyleName) {
   if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
-  const style = await loadMapStyle(mapStyleName);
+  const style = await loadMapStyle(name);
+  const generation = ++baseGeneration;
+  removeBaseLayer();
   baseLayer = L.maplibreGL({
     style,
     pixelRatio: 1, // no retina rendering: keep mobile data / GPU use down
     attributionControl: false,
   }).addTo(map);
+  baseKind = "vector";
+  mapStyleName = name;
   const glMap = baseLayer.getMaplibreMap?.();
-  glMap?.on?.("error", (e) => console.warn("basemap", e?.error?.message || e));
+  if (!glMap) throw new Error("MapLibre map unavailable");
+  const ok = await watchGlMap(glMap, generation);
+  if (generation !== baseGeneration) return; // superseded while loading
+  if (!ok) {
+    addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
+    return;
+  }
+  setMapStatus("");
+  $("layer-btn")?.setAttribute("aria-pressed", String(name === "pale"));
 }
+
 addVectorBaseMap().catch((err) => {
   console.warn("Vector basemap unavailable; using raster fallback", err);
-  addRasterFallback();
+  addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
 });
 
 $("layer-btn").addEventListener("click", async () => {
-  const next = mapStyleName === "standard" ? "pale" : "standard";
   const btn = $("layer-btn");
   btn.disabled = true;
   try {
-    const style = await loadMapStyle(next);
-    const glMap = baseLayer?.getMaplibreMap?.();
-    if (!glMap) throw new Error("vector basemap unavailable");
-    glMap.setStyle(style);
-    mapStyleName = next;
-    btn.setAttribute("aria-pressed", String(next === "pale"));
-    toast(next === "pale" ? "淡色地図にしました" : "標準地図にしました");
+    if (baseKind === "vector" && mapStyleName === "standard") {
+      await addVectorBaseMap("pale");
+      if (baseKind === "vector") toast("淡色地図にしました");
+    } else if (baseKind === "vector") {
+      addRasterFallback();
+      toast("ラスタ地図にしました");
+    } else {
+      await addVectorBaseMap("standard");
+      if (baseKind === "vector") toast("標準地図にしました");
+    }
   } catch {
-    toast("地図スタイルを切り替えられませんでした");
+    addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
   } finally {
     btn.disabled = false;
   }

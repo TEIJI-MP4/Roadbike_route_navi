@@ -1,7 +1,7 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v4";
-const TILE_CACHE = "tiles-v3";
+const SHELL_CACHE = "shell-v5";
+const TILE_CACHE = "tiles-v4";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
@@ -52,19 +52,27 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return; // API POSTs (Overpass) go to network; app caches results in IndexedDB.
 
-  // Map tiles / vector style assets: cache-first, only what was viewed.
-  // OpenFreeMap serves the style, vector tiles, glyphs and sprites.
+  // Map tiles / vector assets: only what was viewed. Tiles, glyphs and
+  // sprites are immutable -> cache-first. The style JSON and TileJSON are
+  // unversioned and change upstream -> network-first (cache as offline
+  // fallback) so a stale/broken style can never stick around.
   if (url.hostname === "tiles.openfreemap.org" ||
       url.hostname === "tile.openstreetmap.jp" || url.hostname === "tile.openstreetmap.org") {
+    const mutable = url.pathname.startsWith("/styles/") || url.pathname === "/planet";
     event.respondWith(
       caches.open(TILE_CACHE).then(async (cache) => {
         const hit = await cache.match(event.request);
-        if (hit) return hit;
-        const res = await fetch(event.request);
-        if (res.ok || res.type === "opaque") {
-          cache.put(event.request, res.clone()).then(trimTileCache);
+        if (hit && !mutable) return hit;
+        try {
+          const res = await fetch(event.request);
+          if (res.ok || res.type === "opaque") {
+            cache.put(event.request, res.clone()).then(trimTileCache);
+          }
+          return res;
+        } catch (err) {
+          if (hit) return hit;
+          throw err;
         }
-        return res;
       })
     );
     return;

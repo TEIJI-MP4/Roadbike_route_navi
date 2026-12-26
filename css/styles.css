@@ -409,3 +409,44 @@ body.map-fullscreen .map-fabs { top: calc(128px + env(safe-area-inset-top)); }
 
 .leaflet-bottom { bottom: 24px; }
 body.nav-active .leaflet-bottom { bottom: 0; }
+
+/* ---- Density pass (iPhone width, Google-Maps-like proportions) ---- */
+.app-header {
+  flex-wrap: nowrap; gap: 6px; padding: 8px 12px; min-height: 42px;
+}
+.app-header h1 { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.area-badge { font-size: 11px; padding: 2px 8px; white-space: nowrap; flex: none; }
+.net-indicator { font-size: 11.5px; white-space: nowrap; flex: none; }
+@media (max-width: 420px) { .area-badge { display: none; } }
+
+.map-search-overlay { top: 8px; left: 8px; right: 8px; }
+.map-search-bar { min-height: 46px; padding: 4px 5px 4px 12px; }
+.map-search-bar .btn { padding: 8px 14px; font-size: 14px; }
+.map-chips { gap: 6px; margin-top: 8px; padding-bottom: 4px; }
+.map-chip { padding: 7px 12px; font-size: 13.5px; gap: 5px; }
+.map-chip svg { flex: none; }
+
+.map-fabs { top: 104px; right: 8px; gap: 8px; }
+body.map-fullscreen .map-fabs { top: calc(104px + env(safe-area-inset-top)); }
+body.nav-active .map-fabs { top: 96px; }
+.map-fab { width: 42px; height: 42px; border-radius: 14px; }
+.leaflet-bar a { width: 36px !important; height: 36px !important; line-height: 36px !important; font-size: 18px !important; }
+.leaflet-bottom { bottom: 6px; }
+body.map-fullscreen .leaflet-control-zoom { display: none; }
+
+.map-status {
+  position: absolute; left: 8px; bottom: 30px; z-index: 855;
+  background: rgba(38,50,56,.88); color: #fff; font-size: 12px;
+  padding: 6px 11px; border-radius: 999px; pointer-events: none;
+  max-width: calc(100% - 70px);
+}
+body.nav-active .map-status { bottom: 8px; }
+
+/* Hint fully visible; bottom sheet no longer overlaps it */
+.map-hint { font-size: 12.5px; padding: 6px 10px; }
+.tabs { margin: 8px 8px 0; border-radius: 18px 18px 0 0; }
+main { border-radius: 0 0 18px 18px; padding: 12px 12px 16px; }
+.btn { padding: 8px 14px; font-size: 14px; }
+.btn.big { padding: 12px 18px; font-size: 15.5px; }
+.toolbar { gap: 7px; margin: 8px 0; }
+.tab { padding: 10px 4px; font-size: 14.5px; }
