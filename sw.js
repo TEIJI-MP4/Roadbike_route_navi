@@ -1,6 +1,6 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v23";
+const SHELL_CACHE = "shell-v24";
 const TILE_CACHE = "tiles-v6";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 

@@ -422,10 +422,27 @@ function modernizeMapStyle(style, pale = false) {
       const subtle = id.includes("subtle");
       let color = null;
       let minzoom = null;
+      let dash = null;
       let widths = null; // [casing stops, fill stops]
       let casingOpacity = null;
       let fillOpacity = null;
-      if (id.includes("path") || id.includes("pedestrian")) {
+      if (id.includes("rail")) {
+        // Railways must read as railways at a glance, not as wide pale
+        // roads: dark line with a white dashed centre (sleeper ticks).
+        // This branch must come first — ids like road_major_rail also
+        // contain "major" and would otherwise get trunk-road widths.
+        const ticks = id.includes("hatching") || id.includes("dash");
+        const tunnelRail = id.includes("tunnel");
+        color = ticks ? "#ffffff" : tunnelRail ? "#78909c" : "#37474f";
+        minzoom = id.includes("transit") || id.includes("service") ? 13 : 10.5;
+        widths = ticks
+          ? [[[10.5, 0.7], [12, 1], [14, 1.5], [16, 2.2], [18, 3.2], [19, 4.2]],
+             [[10.5, 0.7], [12, 1], [14, 1.5], [16, 2.2], [18, 3.2], [19, 4.2]]]
+          : [[[10.5, 1.2], [12, 1.7], [14, 2.5], [16, 3.6], [18, 5.2], [19, 6.8]],
+             [[10.5, 1.2], [12, 1.7], [14, 2.5], [16, 3.6], [18, 5.2], [19, 6.8]]];
+        dash = ticks ? [1.6, 1.6] : tunnelRail ? [2.5, 2] : null;
+        fillOpacity = ticks ? 0.95 : 0.92;
+      } else if (id.includes("path") || id.includes("pedestrian")) {
         color = casing ? "#d7e0e6" : "#c8d3da";
         minzoom = 14.5;
         widths = [[[14.5, 1.3], [15, 1.7], [16, 2.5], [17, 3.8], [18, 5.1], [19, 6.9]],
@@ -467,10 +484,6 @@ function modernizeMapStyle(style, pale = false) {
         widths = [[[8, 1.7], [10, 2.5], [12, 3.9], [14, 6.2], [15, 8.4], [16, 11.5], [17, 15.5], [18, 20.9], [19, 28.3]],
                   [[8, 1], [10, 1.7], [12, 2.9], [14, 4.8], [15, 6.8], [16, 9.7], [17, 13.5], [18, 18.2], [19, 24.6]]];
         casingOpacity = zoomStops([[8, 0.6], [14, 0.9]]);
-      } else if (id.includes("rail")) {
-        color = id.includes("hatching") || id.includes("dash") ? "#c3ced6" : "#8fa0ad";
-        minzoom = 12.5;
-        fillOpacity = id.includes("hatching") || id.includes("dash") ? 0.7 : 0.85;
       } else if (id.includes("pier")) {
         color = "#d3dde4";
         minzoom = 15;
@@ -479,9 +492,11 @@ function modernizeMapStyle(style, pale = false) {
         minzoom = 12;
         fillOpacity = 0.8;
       }
-      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" ? "#d3e0ea" : color);
-      if (minzoom !== null) delayLayer(layer, minzoom);
+      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" && !id.includes("rail") ? "#d3e0ea" : color);
+      if (minzoom !== null) { delayLayer(layer, minzoom); if (id.includes("rail")) layer.minzoom = minzoom; }
       if (widths) setPaint(layer, "line-width", zoomStops(widths[casing || subtle ? 0 : 1]));
+      if (dash) setPaint(layer, "line-dasharray", dash);
+      else if (id.includes("rail") && layer.paint) delete layer.paint["line-dasharray"];
       const opacity = subtle ? 0.3 : casing ? casingOpacity : fillOpacity;
       if (opacity !== null && opacity !== undefined) setPaint(layer, "line-opacity", opacity);
     } else if (layer.type === "symbol") {
@@ -1762,6 +1777,9 @@ const ACCESS_STYLE = {
   "ng": { color: "#d32f2f", weight: 4, opacity: 0.9 },
   "bridge-ramp": { color: "#00838f", weight: 5, opacity: 0.92 },
   "bridge-steps": { color: "#8d6e63", weight: 4, opacity: 0.85, dashArray: "2 6" },
+  "rail-bridge-ok": { color: "#00838f", weight: 6, opacity: 0.95 },
+  "rail-bridge-steps": { color: "#8d6e63", weight: 5, opacity: 0.9, dashArray: "2 6" },
+  "rail-bridge-road": { color: "#546e7a", weight: 5, opacity: 0.85, dashArray: "8 4" },
 };
 const ACCESS_MIN_ZOOM = 14;
 
@@ -1775,6 +1793,9 @@ function renderAccessWays() {
     "ng": $("show-bike-ng").checked,
     "bridge-ramp": $("show-bridge-ramp").checked,
     "bridge-steps": $("show-bridge-steps").checked,
+    "rail-bridge-ok": $("show-rail-bridge-ok").checked,
+    "rail-bridge-steps": $("show-rail-bridge-ng").checked,
+    "rail-bridge-road": $("show-rail-bridge-ng").checked,
   };
   for (const way of state.accessWays) {
     if (!show[way.kind]) continue;
@@ -1782,11 +1803,11 @@ function renderAccessWays() {
     L.polyline(way.geometry.map((p) => [p.lat, p.lon]), ACCESS_STYLE[way.kind])
       .addTo(accessLayer)
       .bindPopup(`<strong>${esc(title)}</strong><br>${esc(way.label)}${way.detail ? `<br>${esc(way.detail)}` : ""}` +
-        `<br>OpenStreetMapのタグ由来です。未登録の地下道・歩道もあり、現地の標識が優先です。`);
+        `<br>OpenStreetMapのタグ由来です。未登録の地下道・歩道橋・跨線橋もあり、現地の標識が優先です。`);
   }
   const count = (kind) => state.accessWays.filter((w) => w.kind === kind).length;
   $("access-counts").textContent = state.accessWays.length
-    ? `地下道${count("underpass")}・通行可${count("bike-ok")}・歩道橋スロープあり${count("bridge-ramp")}・階段のみ/不明${count("bridge-steps")}・降りて通行${count("dismount")}・通行不可${count("ng")}（表示範囲内）`
+    ? `地下道${count("underpass")}・通行可${count("bike-ok")}・跨線橋通れる候補${count("rail-bridge-ok")}・跨線橋階段/車道のみ${count("rail-bridge-steps") + count("rail-bridge-road")}・歩道橋スロープあり${count("bridge-ramp")}・階段のみ/不明${count("bridge-steps")}・降りて通行${count("dismount")}・通行不可${count("ng")}（表示範囲内）`
     : "この範囲では見つかりませんでした（未登録の場合もあります）";
 }
 
@@ -1820,7 +1841,7 @@ function hideAccessWays() {
 }
 $("access-refresh-btn").addEventListener("click", loadAccessWays);
 $("access-close-btn").addEventListener("click", hideAccessWays);
-for (const id of ["show-underpass", "show-bike-ok", "show-bike-ng", "show-bridge-ramp", "show-bridge-steps"]) {
+for (const id of ["show-underpass", "show-bike-ok", "show-bike-ng", "show-bridge-ramp", "show-bridge-steps", "show-rail-bridge-ok", "show-rail-bridge-ng"]) {
   $(id).addEventListener("change", renderAccessWays);
 }
 

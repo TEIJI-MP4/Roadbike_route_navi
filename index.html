@@ -19,7 +19,7 @@
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v23</span>
+  <span class="version-badge" title="アプリのバージョン">v24</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -54,16 +54,18 @@
     </button>
   </div>
   <div id="access-legend" class="access-legend hidden" role="group" aria-label="地下道・自転車通行の凡例">
-    <div class="access-legend-head"><strong>地下道・自転車通行</strong>
+    <div class="access-legend-head"><strong>地下道・跨線橋・自転車通行</strong>
       <button id="access-refresh-btn" class="btn small-btn" type="button">この範囲で再取得</button>
       <button id="access-close-btn" class="btn small-btn" type="button">閉じる</button></div>
     <label><input type="checkbox" id="show-underpass" checked> <span class="access-swatch underpass"></span>地下道</label>
     <label><input type="checkbox" id="show-bike-ok" checked> <span class="access-swatch bike-ok"></span>自転車通行可</label>
+    <label><input type="checkbox" id="show-rail-bridge-ok" checked> <span class="access-swatch rail-bridge-ok"></span>跨線橋（スロープ・歩道あり＝通れる候補）</label>
+    <label><input type="checkbox" id="show-rail-bridge-ng" checked> <span class="access-swatch rail-bridge-road"></span>跨線橋（階段のみ・車道のみ／歩道不明）</label>
     <label><input type="checkbox" id="show-bridge-ramp" checked> <span class="access-swatch bridge-ramp"></span>歩道橋（スロープあり・押して通れる候補）</label>
     <label><input type="checkbox" id="show-bridge-steps" checked> <span class="access-swatch bridge-steps"></span>歩道橋（階段のみ・スロープ不明）</label>
     <label><input type="checkbox" id="show-bike-ng" checked> <span class="access-swatch ng"></span>通行不可・<span class="access-swatch dismount"></span>降りて通行</label>
     <span id="access-counts" class="sub"></span>
-    <span class="sub">OpenStreetMapのタグ由来。未登録の地下道・歩道もあり、表示がない＝通行可ではありません。現地の標識が優先です。</span>
+    <span class="sub">OpenStreetMapのタグ由来。未登録の地下道・歩道橋・跨線橋もあり、表示がない＝通行可ではありません。現地の標識が優先です。</span>
   </div>
   <div id="manual-mode-banner" class="manual-mode-banner hidden" role="status">手動ピン：タップした場所にそのまま置かれます</div>
   <div id="insert-mode-banner" class="insert-mode-banner hidden" role="status">
@@ -285,7 +287,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v23</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v24</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>

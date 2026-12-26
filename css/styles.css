@@ -735,6 +735,8 @@ body.insert-mode .fs-hint { background: #0277bd; color: #fff; font-weight: 700; 
 body.nav-active .access-legend { display: none; }
 .access-swatch.bridge-ramp { border-top-color: #00838f; }
 .access-swatch.bridge-steps { border-top: 4px dotted #8d6e63; }
+.access-swatch.rail-bridge-ok { border-top: 5px solid #00838f; }
+.access-swatch.rail-bridge-road { border-top: 4px dashed #546e7a; }
 
 /* ---- v23: waypoint accordion (number only when closed) ---- */
 .list li.waypoint-item { padding: 4px 8px; margin-bottom: 2px; }

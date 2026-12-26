@@ -352,7 +352,7 @@ export async function fetchPoisInBounds(bounds, kinds) {
   return { pois, fromCache: false };
 }
 
-// ---- Underpasses & bicycle access ways (Overpass, visible area) ----
+// ---- Underpasses, bicycle access & rail overbridges (Overpass) ----
 // Only the visible bounds (clamped by the caller), only on chip press,
 // cached 7 days. Tag-derived classification lives in core.js
 // (classifyAccessWay): tunnel=yes/building_passage underpasses,
@@ -362,7 +362,7 @@ export async function fetchPoisInBounds(bounds, kinds) {
 export async function fetchAccessWays(bounds) {
   const bbox = [bounds.south, bounds.west, bounds.north, bounds.east]
     .map((v) => v.toFixed(5)).join(",");
-  const key = `access2:` +
+  const key = `access3:` +
     [bounds.south, bounds.west, bounds.north, bounds.east].map((v) => v.toFixed(3)).join(",");
   const cached = await cacheGet(key);
   if (cached) { netStats.cacheHits += 1; return { ways: cached, fromCache: true }; }
@@ -381,11 +381,20 @@ export async function fetchAccessWays(bounds) {
     `way["highway"~"^(footway|path|cycleway|pedestrian|steps)$"]["bridge"~"^(yes|viaduct)$"]${a};` +
     `way["highway"~"^(footway|path|cycleway|pedestrian|steps)$"]["footway"="bridge"]${a};` +
     `way["highway"="steps"]["ramp"="yes"]${a};` +
-    `);out geom 800;`;
+    // Rail overbridges: every highway bridge (incl. trunk road bridges
+    // like Route 21) plus the railway ways themselves, so core.js can
+    // keep only bridges that actually cross a railway. Named 跨線橋・
+    // 陸橋 and man_made=bridge outlines are included too.
+    `way["highway"]["bridge"~"^(yes|viaduct)$"]${a};` +
+    `way["highway"]["name"~"跨線橋|陸橋"]${a};` +
+    `way["highway"]["bridge:name"~"跨線橋|陸橋"]${a};` +
+    `way["man_made"="bridge"]["name"~"跨線橋|陸橋"]${a};` +
+    `way["railway"~"^(rail|light_rail|subway|tram|narrow_gauge)$"]${a};` +
+    `);out geom 1200;`;
   const data = await overpassQuery(query);
   const ways = parseAccessWays(data.elements, 600);
   await cacheSet(key, ways, 7 * DAY);
-  return { ways, fromCache: false, truncated: (data.elements || []).length >= 800 };
+  return { ways, fromCache: false, truncated: (data.elements || []).length >= 1200 };
 }
 
 // ---- Elevation profile ----

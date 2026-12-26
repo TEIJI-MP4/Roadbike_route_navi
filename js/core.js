@@ -616,10 +616,19 @@ export function routeProfileFor(points) {
 // bicycle-ok tag or a gentle incline, counts as "ramp" (ride or push
 // through). Steps without ramp evidence stay "steps/unknown" and are
 // never treated as bicycle-rideable.
+//
+// Rail overbridges (跨線橋): any bridge way (including a trunk/primary
+// road bridge such as Route 21 over the railway) whose geometry crosses
+// a railway way fetched in the same Overpass response, or whose name /
+// bridge:name contains 跨線橋・陸橋. They split into rideable candidates
+// (ramp, bicycle-ok, cycleway or sidewalk evidence), steps-only, and
+// road-only / sidewalk-unknown. A road bridge over a river that does
+// not cross a railway is not shown.
 const ACCESS_HIGHWAYS = new Set([
   "cycleway", "path", "footway", "pedestrian", "steps", "living_street",
   "residential", "service", "unclassified", "tertiary", "secondary",
-  "primary", "trunk", "track",
+  "primary", "trunk", "track", "trunk_link", "primary_link",
+  "secondary_link", "tertiary_link",
 ]);
 const BIKE_OK_VALUES = new Set(["yes", "designated", "permissive", "official"]);
 const BIKE_NG_VALUES = new Set(["no", "private", "forbidden"]);
@@ -628,9 +637,53 @@ const CYCLEWAY_OK_VALUES = new Set([
   "opposite_track", "share_busway", "crossing",
 ]);
 
-export function classifyAccessWay(tags = {}) {
+// Segment intersection / distance in a local metre projection, used to
+// tell whether a bridge way actually crosses a railway way.
+function segIntersects(a, b, c, d) {
+  const orient = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+  const o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b);
+  return ((o1 > 0) !== (o2 > 0)) && ((o3 > 0) !== (o4 > 0));
+}
+function pointSegDistM(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+export function geometryCrossesRailway(geometry = [], railwayGeometries = [], nearM = 10) {
+  if (geometry.length < 2 || !railwayGeometries.length) return false;
+  const lat0 = geometry[0].lat;
+  const kx = rad(1) * R * Math.cos(rad(lat0)), ky = rad(1) * R;
+  const proj = (pts) => pts.map((p) => ({ x: p.lon * kx, y: p.lat * ky }));
+  const bridge = proj(geometry);
+  for (const railPts of railwayGeometries) {
+    if (!railPts || railPts.length < 2) continue;
+    // Cheap bounding-box reject (expanded by nearM) before segment work.
+    const lats = railPts.map((p) => p.lat), lons = railPts.map((p) => p.lon);
+    const blats = geometry.map((p) => p.lat), blons = geometry.map((p) => p.lon);
+    const padLat = nearM / ky, padLon = nearM / kx;
+    if (Math.max(...lats) < Math.min(...blats) - padLat ||
+        Math.min(...lats) > Math.max(...blats) + padLat ||
+        Math.max(...lons) < Math.min(...blons) - padLon ||
+        Math.min(...lons) > Math.max(...blons) + padLon) continue;
+    const rail = proj(railPts);
+    for (let i = 0; i + 1 < bridge.length; i++) {
+      for (let j = 0; j + 1 < rail.length; j++) {
+        if (segIntersects(bridge[i], bridge[i + 1], rail[j], rail[j + 1])) return true;
+        if (pointSegDistM(bridge[i], rail[j], rail[j + 1]) <= nearM ||
+            pointSegDistM(bridge[i + 1], rail[j], rail[j + 1]) <= nearM) return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function classifyAccessWay(tags = {}, context = {}) {
   const highway = String(tags.highway || "");
-  if (!ACCESS_HIGHWAYS.has(highway)) return null;
+  const bridgeName = `${tags["bridge:name"] || ""} ${tags.name || ""}`;
+  const namedRailBridge = /跨線橋|陸橋/.test(bridgeName);
+  const isManMadeBridge = String(tags.man_made || "") === "bridge";
+  if (!ACCESS_HIGHWAYS.has(highway) && !(isManMadeBridge && namedRailBridge)) return null;
   const tunnel = String(tags.tunnel || "");
   const layer = Number(tags.layer);
   const isUnderpass = tunnel === "yes" || tunnel === "building_passage" ||
@@ -658,9 +711,12 @@ export function classifyAccessWay(tags = {}) {
   } else if (hasCycleway) {
     bike = "ok"; bikeReason = `自転車レーン等あり（cycleway=${cyclewayValues.join(",")}）`;
   }
-  const isBridge = ["footway", "path", "cycleway", "pedestrian", "steps"].includes(highway) &&
-    (String(tags.bridge || "") === "yes" || String(tags.footway || "") === "bridge" ||
-     String(tags.bridge || "") === "viaduct");
+  const bridgeTag = String(tags.bridge || "") === "yes" || String(tags.bridge || "") === "viaduct" ||
+    String(tags.footway || "") === "bridge";
+  const isFootBridge = ["footway", "path", "cycleway", "pedestrian", "steps"].includes(highway) && bridgeTag;
+  const crossesRailway = Boolean(context.crossesRailway) || namedRailBridge;
+  const isRailBridge = crossesRailway && (bridgeTag || isManMadeBridge || namedRailBridge);
+  const isBridge = isFootBridge || isRailBridge;
   const rampValues = [tags.ramp, tags["ramp:bicycle"], tags["ramp:wheelchair"],
     tags["ramp:stroller"]].map((v) => String(v || "")).filter(Boolean);
   const hasRampTag = rampValues.some((v) => v === "yes");
@@ -671,13 +727,22 @@ export function classifyAccessWay(tags = {}) {
   const isSteps = highway === "steps";
   // Ramp evidence: explicit ramp tag, or a sloped (non-steps) bridge the
   // tags already allow bicycles on. Steps alone never count as rideable.
+  const sidewalkValues = [tags.sidewalk, tags["sidewalk:left"], tags["sidewalk:right"],
+    tags["sidewalk:both"]].map((v) => String(v || "")).filter(Boolean);
+  const hasSidewalk = sidewalkValues.some((v) => ["yes", "both", "left", "right", "separate"].includes(v));
   const hasRamp = isBridge && bike !== "ng" &&
-    (hasRampTag || (!isSteps && bike === "ok") || (!isSteps && gentleIncline && bike !== null));
+    (hasRampTag || (!isSteps && bike === "ok") || (!isSteps && gentleIncline && bike !== null) ||
+     (isRailBridge && !isSteps && (hasSidewalk || hasCycleway)));
   if (!isUnderpass && !isBridge && !bike) return null;
   const kind = isUnderpass ? "underpass"
+    : isRailBridge ? (hasRamp ? "rail-bridge-ok"
+      : (isSteps || ["footway", "path", "pedestrian"].includes(highway)) ? "rail-bridge-steps" : "rail-bridge-road")
     : isBridge ? (hasRamp ? "bridge-ramp" : "bridge-steps")
     : bike === "ok" ? "bike-ok" : bike;
   const label = isUnderpass ? "地下道"
+    : kind === "rail-bridge-ok" ? "跨線橋（通れる候補）"
+    : kind === "rail-bridge-steps" ? (isSteps ? "跨線橋（階段のみ）" : "跨線橋（スロープ不明）")
+    : kind === "rail-bridge-road" ? "跨線橋（車道のみ・歩道不明）"
     : kind === "bridge-ramp" ? "歩道橋（スロープあり）"
     : kind === "bridge-steps" ? (isSteps ? "歩道橋（階段のみ・不明）" : "歩道橋（スロープ不明）")
     : bike === "ok" ? "自転車通行可"
@@ -686,39 +751,62 @@ export function classifyAccessWay(tags = {}) {
     kind,
     isUnderpass,
     isBridge,
+    isRailBridge,
     hasRamp,
     bike,
     label,
     detail: [isUnderpass ? "地下道・トンネルのタグ（tunnel等）" : "",
-      isBridge ? "歩道橋・高架のタグ（bridge等）" : "",
+      isRailBridge ? "線路を跨ぐ橋（跨線橋）" : isBridge ? "歩道橋・高架のタグ（bridge等）" : "",
+      hasSidewalk ? "歩道のタグ（sidewalk）" : "",
+      kind === "rail-bridge-road" ? "歩道・自転車可否の記録なし（車道橋の可能性）" : "",
       hasRampTag ? "スロープのタグ（ramp=yes等）" : "",
       isBridge && !hasRamp ? "スロープの記録なし（階段のみの可能性）" : "",
       bikeReason,
       (isUnderpass || isBridge) && !bike ? "自転車可否はタグ不明（現地標識を確認）" : ""]
       .filter(Boolean).join("・"),
-    name: tags.name || "",
+    name: tags["bridge:name"] || tags.name || "",
     highway,
   };
 }
 
 // Parse Overpass way elements (out geom) into drawable access ways.
-// Dedupe by id, require real geometry, cap the count for rendering.
+// Railway ways in the same response are used only to detect rail
+// overbridges and are not drawn here (the base map draws railways).
+// Dedupe by id, require real geometry, cap the count for rendering;
+// rail overbridges and underpasses are kept ahead of the cap.
 export function parseAccessWays(elements = [], maxWays = 600) {
+  const railwayGeometries = [];
+  for (const el of elements || []) {
+    if (!el || el.type !== "way" || !el.tags?.railway) continue;
+    const geometry = (el.geometry || [])
+      .filter((g) => Number.isFinite(g?.lat) && Number.isFinite(g?.lon))
+      .map((g) => ({ lat: g.lat, lon: g.lon }));
+    if (geometry.length >= 2) railwayGeometries.push(geometry);
+  }
   const seen = new Set();
   const ways = [];
   for (const el of elements || []) {
-    if (!el || el.type !== "way" || seen.has(el.id)) continue;
-    const info = classifyAccessWay(el.tags || {});
-    if (!info) continue;
+    if (!el || el.type !== "way" || seen.has(el.id) || el.tags?.railway) continue;
     const geometry = (el.geometry || [])
       .filter((g) => Number.isFinite(g?.lat) && Number.isFinite(g?.lon))
       .map((g) => ({ lat: g.lat, lon: g.lon }));
     if (geometry.length < 2) continue;
+    const tags = el.tags || {};
+    const maybeBridge = tags.bridge || tags.footway === "bridge" || tags.man_made === "bridge" ||
+      /跨線橋|陸橋/.test(`${tags["bridge:name"] || ""} ${tags.name || ""}`);
+    const info = classifyAccessWay(tags, {
+      crossesRailway: maybeBridge && geometryCrossesRailway(geometry, railwayGeometries),
+    });
+    if (!info) continue;
     seen.add(el.id);
     ways.push({ id: `way/${el.id}`, ...info, geometry });
-    if (ways.length >= maxWays) break;
   }
-  return ways;
+  const priority = (w) => w.isRailBridge ? 0 : w.isUnderpass ? 1 : 2;
+  return ways
+    .map((w, i) => [priority(w), i, w])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    .slice(0, maxWays)
+    .map(([, , w]) => w);
 }
 
 // ---- Wrong-carriageway backtrack detection ----
