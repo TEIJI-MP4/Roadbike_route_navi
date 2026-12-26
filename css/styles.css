@@ -589,3 +589,29 @@ body.nav-active .manual-mode-banner { display: none; }
 }
 .sync-account { font-weight: 700; margin: 0 0 4px; overflow-wrap: anywhere; }
 .sync-card .note { margin: 6px 0; }
+
+/* v18: free-ride recording (no route required) */
+.free-ride-card, .route-nav-card {
+  display: flex; align-items: center; gap: 14px;
+  border-radius: 16px; padding: 14px 16px; margin: 0 0 12px;
+  background: #fff; box-shadow: 0 1px 5px rgba(38,80,105,.16);
+}
+.free-ride-card { border: 2px solid var(--blue); background: #eef7ff; }
+.route-nav-card { border: 1px solid var(--line); }
+.free-ride-card .grow, .route-nav-card .grow { flex: 1; min-width: 0; }
+.free-ride-card strong, .route-nav-card strong { display: block; font-size: 17px; margin-bottom: 3px; }
+.free-ride-card .sub, .route-nav-card .sub { display: block; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.free-ride-card .btn, .route-nav-card .btn { flex: none; }
+.record-start-options { margin-bottom: 12px; }
+body.nav-active .record-start-options { display: none; }
+body.free-ride-active #nav-remaining-cell { display: none; }
+.ride-type-badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; vertical-align: 1px; margin-right: 6px;
+  background: #fff3e0; color: #e65100;
+}
+.ride-type-badge.route { background: #e3f2fd; color: #1565c0; }
+@media (max-width: 560px) {
+  .free-ride-card, .route-nav-card { flex-direction: column; align-items: stretch; }
+  .free-ride-card .btn, .route-nav-card .btn { width: 100%; padding: 14px 16px; }
+}

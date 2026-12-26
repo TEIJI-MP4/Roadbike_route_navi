@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=17">
+<link rel="stylesheet" href="css/styles.css?v=18">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v17</span>
+  <span class="version-badge" title="アプリのバージョン">v18</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -73,7 +73,7 @@
 
 <nav class="tabs" role="tablist">
   <button class="tab active" data-tab="route" role="tab">ルート作成</button>
-  <button class="tab" data-tab="nav" role="tab">ナビ</button>
+  <button class="tab" data-tab="nav" role="tab">ナビ・記録</button>
   <button class="tab" data-tab="history" role="tab">履歴</button>
   <button class="tab" data-tab="settings" role="tab">設定</button>
 </nav>
@@ -81,6 +81,13 @@
 <main>
   <!-- ===== Route editor ===== -->
   <section id="tab-route" class="panel active">
+    <div class="free-ride-card">
+      <div class="grow">
+        <strong>ルートを決めずに走る</strong>
+        <span class="sub">走った軌跡・距離・時間・平均／最高速度・獲得標高を記録して、履歴に保存します。</span>
+      </div>
+      <button id="free-start-route" class="btn primary big">記録開始（フリーライド）</button>
+    </div>
     <div class="toolbar">
       <button id="mode-waypoint" class="btn toggle active">経由地</button>
       <button id="mode-manual" class="btn toggle">歩道・手動ピン</button>
@@ -159,29 +166,44 @@
     <p class="note">「リンクをコピー」で作る共有リンクには、ルートの経由地などがリンク自体に埋め込まれています。パソコンで作ったルートをスマホへ、スマホで作ったルートをパソコンへ、リンクを送るだけで開けます（アカウント不要）。ルートはサーバーに保存されませんが、<strong>リンクを知っている人は誰でもそのルートを見られます</strong>。自宅の近くが分かるルートは、送る相手に注意してください。</p>
   </section>
 
-  <!-- ===== Navigation ===== -->
+  <!-- ===== Navigation / ride recording ===== -->
   <section id="tab-nav" class="panel">
+    <div id="record-start-options" class="record-start-options">
+      <div class="free-ride-card">
+        <div class="grow">
+          <strong>フリーライド記録</strong>
+          <span class="sub">ルート未作成でも開始できます。走った軌跡と最高速度などを履歴へ保存します。</span>
+        </div>
+        <button id="free-start" class="btn primary big">記録開始</button>
+      </div>
+      <div class="route-nav-card">
+        <div class="grow">
+          <strong>ルートナビ</strong>
+          <span class="sub">作成・計算済みのルートに沿って案内しながら記録します。</span>
+        </div>
+        <button id="nav-start" class="btn big">ナビ開始</button>
+      </div>
+    </div>
     <div class="nav-grid">
       <div class="nav-cell hero"><span class="stat-label">現在速度 km/h</span><span id="nav-speed" class="nav-value">0.0</span></div>
       <div class="nav-cell"><span class="stat-label">経過時間</span><span id="nav-elapsed" class="nav-value">00:00</span></div>
       <div class="nav-cell"><span class="stat-label">走行時間</span><span id="nav-moving" class="nav-value">00:00</span></div>
       <div class="nav-cell"><span class="stat-label">平均速度 km/h</span><span id="nav-avg" class="nav-value">0.0</span></div>
       <div class="nav-cell"><span class="stat-label">距離 km</span><span id="nav-distance" class="nav-value">0.00</span></div>
-      <div class="nav-cell"><span class="stat-label">残り距離 km</span><span id="nav-remaining" class="nav-value">--</span></div>
+      <div class="nav-cell" id="nav-remaining-cell"><span class="stat-label">残り距離 km</span><span id="nav-remaining" class="nav-value">--</span></div>
       <div class="nav-cell"><span class="stat-label">獲得標高 m</span><span id="nav-gain" class="nav-value">--</span></div>
       <div class="nav-cell"><span class="stat-label">現在標高 m</span><span id="nav-ele" class="nav-value">--</span></div>
       <div class="nav-cell"><span class="stat-label">方位</span><span id="nav-heading" class="nav-value">--</span></div>
       <div class="nav-cell"><span class="stat-label">最高速度 km/h</span><span id="nav-max" class="nav-value">0.0</span></div>
       <div class="nav-cell"><span class="stat-label">停止時間</span><span id="nav-stopped" class="nav-value">00:00</span></div>
     </div>
-    <p id="nav-status" class="nav-status">ナビ未開始</p>
+    <p id="nav-status" class="nav-status">記録・ナビ未開始</p>
     <p id="off-route" class="off-route hidden"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/></svg> ルートから離れています</p>
     <div class="toolbar center">
-      <button id="nav-start" class="btn primary big">ナビ開始</button>
       <button id="nav-pause" class="btn big hidden">一時停止</button>
       <button id="nav-finish" class="btn danger big hidden">終了して保存</button>
     </div>
-    <p class="note">時速3km未満が5秒続くと自動で計測を止め、動き出すと再開します。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
+    <p class="note">「記録開始」はルートがなくても使え、走った軌跡・距離・走行／経過／停止時間・平均／最高速度・獲得標高を履歴へ保存します。「ナビ開始」は計算済みルートの案内付きです。時速3km未満が5秒続くと自動で計測を止め、動き出すと再開します。GPSが跳んだときの異常な速度・距離は自動で除きます。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
   </section>
 
   <!-- ===== History ===== -->
@@ -217,7 +239,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v17</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v18</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -233,7 +255,7 @@
     <ul class="note-list">
       <li>地図は表示した範囲だけ読み込み、見たタイルは端末に保存して再表示時に通信しません。岐阜・愛知全体の事前ダウンロードはしません（地図提供元の規約のため）。</li>
       <li>場所検索・ルート計算・標高・コンビニ／トイレはボタン操作時のみ通信し、結果を保存して再利用します。</li>
-      <li>ナビ中のGPS計測と履歴保存は端末内で完結します。Googleログイン同期を使っている場合だけ、保存ルート・走行履歴・歩道チェックの変更分がFirebaseへ送られます。Firebaseのプログラムは、ログインを使うとき／前回のログインを復元するときだけ読み込みます。</li>
+      <li>フリーライド記録・ナビ中のGPS計測と履歴保存は端末内で完結します。Googleログイン同期を使っている場合だけ、保存ルート・走行履歴・歩道チェックの変更分がFirebaseへ送られます。Firebaseのプログラムは、ログインを使うとき／前回のログインを復元するときだけ読み込みます。</li>
       <li>ストリートビューはタップしたときだけGoogleマップを開きます（その分は通信します）。</li>
       <li>出発前にWi-Fiでルート作成と周辺表示を済ませておくと、走行中の通信をほぼゼロにできます。</li>
     </ul>
@@ -299,6 +321,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=17"></script>
+<script type="module" src="js/app.js?v=18"></script>
 </body>
 </html>

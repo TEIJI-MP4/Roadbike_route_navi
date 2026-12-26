@@ -181,6 +181,163 @@ export function averageSpeedKmh(distanceM, movingMs) {
   return (distanceM / 1000) / (movingMs / 3600000);
 }
 
+// Plausibility filter for live GPS samples during a ride.
+//
+// A single GPS "jump" must not add phantom distance or destroy the
+// recorded maximum speed, so a sample is only accepted when the segment
+// from the previous accepted point is physically plausible for a bicycle:
+// an absolute speed cap plus an acceleration limit on the reported /
+// derived speed. When the GPS speed is missing it is derived from the
+// position change; when both exist they are cross-checked so a speed
+// spike that disagrees with the actual movement is pulled back.
+//
+// If the receiver genuinely re-acquires somewhere else (tunnel exit,
+// long signal loss), several mutually consistent samples at the new
+// location re-anchor the track *without* counting the jump as distance.
+//
+// Distance is emitted from a separate anchor once the rider has moved
+// far enough from it, which keeps standstill jitter out of the total
+// while still counting slow climbing (where each 1 s segment is < 2 m).
+export class RideSampleFilter {
+  constructor({
+    maxSpeedKmh = 90,
+    accelKmhPerSec = 9,
+    brakeKmhPerSec = 22,
+    jumpConfirmSamples = 3,
+    jumpConfirmMs = 2000,
+  } = {}) {
+    this.maxSpeedKmh = maxSpeedKmh;
+    this.accelKmhPerSec = accelKmhPerSec;
+    this.brakeKmhPerSec = brakeKmhPerSec;
+    this.jumpConfirmSamples = jumpConfirmSamples;
+    this.jumpConfirmMs = jumpConfirmMs;
+    this.reset();
+  }
+
+  reset(point = null) {
+    this.last = point
+      ? { lat: point.lat, lon: point.lon, t: point.t, speedKmh: point.speedKmh || 0 }
+      : null;
+    this.anchor = this.last ? { lat: this.last.lat, lon: this.last.lon } : null;
+    this.pendingJump = null;
+  }
+
+  #candidateSpeed({ gpsSpeedKmh, derivedKmh, accuracyM, dtS, previousSpeedKmh }) {
+    const gps = typeof gpsSpeedKmh === "number" && Number.isFinite(gpsSpeedKmh) &&
+      gpsSpeedKmh >= 0 && gpsSpeedKmh <= this.maxSpeedKmh
+      ? gpsSpeedKmh : null;
+    let candidate;
+    if (gps !== null && derivedKmh !== null) {
+      // Cross-check: allow disagreement proportional to the position
+      // accuracy, but never let one source run far ahead of the other.
+      const tolerance = 8 + Math.min(18, ((accuracyM || 10) * 1.8) / Math.max(dtS, 0.5));
+      candidate = Math.max(derivedKmh - tolerance, Math.min(gps, derivedKmh + tolerance));
+    } else {
+      candidate = gps ?? derivedKmh ?? previousSpeedKmh ?? 0;
+    }
+    candidate = Math.max(0, Math.min(this.maxSpeedKmh, candidate));
+    if (typeof previousSpeedKmh === "number") {
+      const spanS = Math.min(Math.max(dtS, 0), 5);
+      const upper = previousSpeedKmh + 3 + this.accelKmhPerSec * spanS;
+      const lower = Math.max(0, previousSpeedKmh - 5 - this.brakeKmhPerSec * spanS);
+      candidate = Math.max(lower, Math.min(candidate, upper));
+    }
+    return candidate;
+  }
+
+  #accept(sample, speedKmh, { reanchored = false } = {}) {
+    let movedM = 0;
+    if (reanchored || !this.anchor) {
+      this.anchor = { lat: sample.lat, lon: sample.lon };
+    } else {
+      const fromAnchorM = haversine(this.anchor, sample);
+      const thresholdM = Math.max(5, Math.min(15, (sample.accuracyM || 10) * 0.75));
+      if (fromAnchorM >= thresholdM) {
+        movedM = fromAnchorM;
+        this.anchor = { lat: sample.lat, lon: sample.lon };
+      }
+    }
+    this.last = { lat: sample.lat, lon: sample.lon, t: sample.t, speedKmh };
+    this.pendingJump = null;
+    return { accepted: true, movedM, speedKmh, reanchored };
+  }
+
+  // sample: {lat, lon, t (ms), gpsSpeedKmh?, accuracyM?}
+  // returns {accepted, movedM, rawMovedM, speedKmh, derivedKmh, reanchored, reason?}
+  update(sample) {
+    if (!sample || !Number.isFinite(sample.lat) || !Number.isFinite(sample.lon) ||
+        !Number.isFinite(sample.t)) {
+      return { accepted: false, movedM: 0, rawMovedM: 0, speedKmh: this.last?.speedKmh || 0, derivedKmh: null, reanchored: false, reason: "invalid" };
+    }
+    if (!this.last) {
+      const speedKmh = this.#candidateSpeed({
+        gpsSpeedKmh: sample.gpsSpeedKmh, derivedKmh: null,
+        accuracyM: sample.accuracyM, dtS: 0, previousSpeedKmh: null,
+      });
+      return { ...this.#accept(sample, speedKmh), rawMovedM: 0, derivedKmh: null };
+    }
+
+    const dtS = (sample.t - this.last.t) / 1000;
+    const rawMovedM = haversine(this.last, sample);
+    if (dtS <= 0) {
+      return { accepted: false, movedM: 0, rawMovedM, speedKmh: this.last.speedKmh, derivedKmh: null, reanchored: false, reason: "out-of-order" };
+    }
+    const derivedKmh = (rawMovedM / dtS) * 3.6;
+    // A segment is implausible when it needs more than the speed cap, or
+    // an acceleration a bicycle cannot do, allowing a little extra for
+    // the reported position accuracy. (Deceleration is not checked: a
+    // short segment can only under-count distance, never invent it.)
+    const allowanceM = Math.max(10, Math.min(30, (sample.accuracyM || 10) * 1.5));
+    const speedToleranceKmh = 8 + Math.min(18, ((sample.accuracyM || 10) * 1.8) / Math.max(dtS, 0.5));
+    const derivedUpperKmh = Math.min(
+      this.maxSpeedKmh,
+      this.last.speedKmh + 3 + this.accelKmhPerSec * Math.min(dtS, 5) + speedToleranceKmh,
+    );
+    const plausible = rawMovedM <= allowanceM ||
+      (rawMovedM <= (this.maxSpeedKmh / 3.6) * dtS + allowanceM && derivedKmh <= derivedUpperKmh);
+
+    if (!plausible) {
+      // Track the would-be new location: only a run of mutually
+      // consistent samples there re-anchors (without counting the jump).
+      const pending = this.pendingJump;
+      if (pending) {
+        const pDtS = (sample.t - pending.last.t) / 1000;
+        const pMovedM = haversine(pending.last, sample);
+        if (pDtS > 0 && pMovedM <= (this.maxSpeedKmh / 3.6) * pDtS + allowanceM) {
+          pending.last = { lat: sample.lat, lon: sample.lon, t: sample.t };
+          pending.count += 1;
+          pending.derivedKmh = (pMovedM / pDtS) * 3.6;
+        } else {
+          this.pendingJump = null;
+        }
+      }
+      if (!this.pendingJump) {
+        this.pendingJump = {
+          first: { lat: sample.lat, lon: sample.lon, t: sample.t },
+          last: { lat: sample.lat, lon: sample.lon, t: sample.t },
+          count: 1,
+          derivedKmh: null,
+        };
+      }
+      const jump = this.pendingJump;
+      if (jump.count >= this.jumpConfirmSamples && sample.t - jump.first.t >= this.jumpConfirmMs) {
+        const speedKmh = this.#candidateSpeed({
+          gpsSpeedKmh: sample.gpsSpeedKmh, derivedKmh: jump.derivedKmh,
+          accuracyM: sample.accuracyM, dtS, previousSpeedKmh: this.last.speedKmh,
+        });
+        return { ...this.#accept(sample, speedKmh, { reanchored: true }), rawMovedM, derivedKmh };
+      }
+      return { accepted: false, movedM: 0, rawMovedM, speedKmh: this.last.speedKmh, derivedKmh, reanchored: false, reason: "gps-jump" };
+    }
+
+    const speedKmh = this.#candidateSpeed({
+      gpsSpeedKmh: sample.gpsSpeedKmh, derivedKmh,
+      accuracyM: sample.accuracyM, dtS, previousSpeedKmh: this.last.speedKmh,
+    });
+    return { ...this.#accept(sample, speedKmh), rawMovedM, derivedKmh };
+  }
+}
+
 export function summarizeRides(rides) {
   const total = { count: rides.length, distanceM: 0, movingMs: 0, gainM: 0 };
   const byMonth = new Map();

@@ -2,15 +2,15 @@
 // network access in api.js, persistence in db.js.
 import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
-  sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
+  sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, RideSampleFilter, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
-} from "./core.js?v=17";
-import { db, newId, getSetting, setSetting } from "./db.js?v=17";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=17";
-import { createSyncManager } from "./sync.js?v=17";
+} from "./core.js?v=18";
+import { db, newId, getSetting, setSetting } from "./db.js?v=18";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=18";
+import { createSyncManager } from "./sync.js?v=18";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -691,7 +691,8 @@ $("layer-btn").addEventListener("click", async () => {
 const routeCasing = L.polyline([], { color: "#ffffff", weight: 9, opacity: 0.95 }).addTo(map);
 const routeLine = L.polyline([], { color: "#1565c0", weight: 5, opacity: 0.95 }).addTo(map);
 const trackCasing = L.polyline([], { color: "#ffffff", weight: 8, opacity: 0.9 }).addTo(map);
-const trackLine = L.polyline([], { color: "#1565c0", weight: 4, opacity: 0.9 }).addTo(map);
+// Recorded track is orange so it stays distinct from the blue planned route.
+const trackLine = L.polyline([], { color: "#ef6c00", weight: 5, opacity: 0.95 }).addTo(map);
 const shieldLayer = L.layerGroup().addTo(map);
 const manualPreview = L.polyline([], {
   color: "#ef6c00", weight: 4, opacity: 0.85, dashArray: "2 8", lineCap: "round",
@@ -1070,14 +1071,15 @@ map.on("click", async (e) => {
 });
 
 // ---------------- Tabs / modes ----------------
+function activateTab(name) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+  if (name === "history") renderHistory();
+  if (name === "settings") renderSettings();
+  setTimeout(() => map.invalidateSize(), 50);
+}
 document.querySelectorAll(".tab").forEach((tab) => {
-  tab.addEventListener("click", () => {
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === tab));
-    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab.dataset.tab}`));
-    if (tab.dataset.tab === "history") renderHistory();
-    if (tab.dataset.tab === "settings") renderSettings();
-    setTimeout(() => map.invalidateSize(), 50);
-  });
+  tab.addEventListener("click", () => activateTab(tab.dataset.tab));
 });
 
 function setMode(mode) {
@@ -1866,17 +1868,25 @@ $("import-gpx").addEventListener("change", async (e) => {
   e.target.value = "";
 });
 
-// ---------------- Navigation ----------------
+// ---------------- Navigation / free-ride recording ----------------
+// Two modes share one recorder:
+//   "free"  - no route needed; records track, distance, times,
+//             average/max speed and elevation gain to history.
+//   "route" - same recording plus next-turn / off-route guidance
+//             along the calculated route.
 const nav = {
-  running: false, manualPaused: false, watchId: null, timerId: null, wakeLock: null,
-  startedAt: 0, movingMs: 0, stoppedMs: 0, lastTickAt: 0,
+  running: false, mode: "free", manualPaused: false,
+  watchId: null, timerId: null, wakeLock: null,
+  startedAt: 0, finishedElapsedMs: 0, movingMs: 0, stoppedMs: 0, lastTickAt: 0,
   distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
-  lastPoint: null, track: [], autoPause: new AutoPause(), progressM: 0,
-  currentEle: null, headingDeg: null, gainM: null,
+  lastPoint: null, lastRawPoint: null, track: [],
+  autoPause: new AutoPause(), sampleFilter: new RideSampleFilter(),
+  progressM: 0, currentEle: null, headingDeg: null, gainM: null,
+  hasFix: false, gpsMessage: "",
 };
 
 function navElapsedMs(now = Date.now()) {
-  return nav.running ? now - nav.startedAt : 0;
+  return nav.running ? now - nav.startedAt : nav.finishedElapsedMs;
 }
 
 function updateNavDisplay() {
@@ -1884,7 +1894,7 @@ function updateNavDisplay() {
   $("nav-avg").textContent = averageSpeedKmh(nav.distanceM, nav.movingMs).toFixed(1);
   $("nav-max").textContent = nav.maxSpeedKmh.toFixed(1);
   $("nav-distance").textContent = (nav.distanceM / 1000).toFixed(2);
-  $("nav-remaining").textContent = state.distanceM > 0
+  $("nav-remaining").textContent = nav.mode === "route" && state.distanceM > 0
     ? Math.max(0, (state.distanceM - nav.progressM) / 1000).toFixed(2)
     : "--";
   $("nav-gain").textContent = nav.gainM === null ? "--" : String(Math.round(nav.gainM));
@@ -1894,15 +1904,17 @@ function updateNavDisplay() {
   $("nav-moving").textContent = formatDuration(nav.movingMs);
   $("nav-elapsed").textContent = formatDuration(navElapsedMs());
   $("nav-stopped").textContent = formatDuration(nav.stoppedMs);
-  if (!nav.running) $("nav-status").textContent = "ナビ未開始";
-  else if (nav.manualPaused) $("nav-status").textContent = "一時停止中";
+  if (!nav.running) $("nav-status").textContent = "記録・ナビ未開始";
+  else if (nav.manualPaused) $("nav-status").textContent = "一時停止中（再開すると記録を続けます）";
+  else if (nav.gpsMessage) $("nav-status").textContent = nav.gpsMessage;
   else if (nav.autoPause.state === "paused") $("nav-status").textContent = "自動停止中（動き出すと再開）";
-  else $("nav-status").textContent = "計測中";
+  else if (!nav.hasFix) $("nav-status").textContent = "GPSを探しています…";
+  else $("nav-status").textContent = nav.mode === "free" ? "フリーライド記録中" : "ナビ計測中";
 }
 
 function updateNextTurn() {
   const box = $("next-turn");
-  if (!nav.running || !state.steps.length) { box.classList.add("hidden"); return; }
+  if (!nav.running || nav.mode !== "route" || !state.steps.length) { box.classList.add("hidden"); return; }
   const next = state.steps.find((s) => s.alongM > nav.progressM + 8);
   if (!next) { box.classList.add("hidden"); return; }
   box.classList.remove("hidden");
@@ -1918,6 +1930,7 @@ function onPosition(pos) {
   const now = pos.timestamp || Date.now();
   const point = { lat: pos.coords.latitude, lon: pos.coords.longitude };
   const accuracy = pos.coords.accuracy ?? 999;
+  nav.lastRawPoint = { ...point, t: now };
 
   if (!currentMarker) {
     currentMarker = L.marker([point.lat, point.lon], {
@@ -1927,57 +1940,88 @@ function onPosition(pos) {
   } else {
     currentMarker.setLatLng([point.lat, point.lon]);
   }
-  if (nav.running) map.panTo([point.lat, point.lon], { animate: true });
+  if (nav.running) {
+    // Follow the rider; zoom in once on the first fix so the track and
+    // surrounding streets are readable without touching the screen.
+    if (!nav.hasFix) map.setView([point.lat, point.lon], Math.max(map.getZoom(), 16));
+    else map.panTo([point.lat, point.lon], { animate: true });
+  }
 
   if (typeof pos.coords.altitude === "number") nav.currentEle = pos.coords.altitude;
   if (typeof pos.coords.heading === "number" && pos.coords.heading >= 0 && (pos.coords.speed ?? 0) > 0.5) {
     nav.headingDeg = pos.coords.heading;
   }
-  if (!nav.running || accuracy > 60) { updateNavDisplay(); return; }
-
-  let movedM = 0;
-  let derivedKmh = null;
-  if (nav.lastPoint) {
-    movedM = haversine(nav.lastPoint, point);
-    const dtS = (now - nav.lastPoint.t) / 1000;
-    if (dtS > 0.3) derivedKmh = (movedM / dtS) * 3.6;
+  if (!nav.running) { updateNavDisplay(); return; }
+  if (nav.manualPaused) {
+    // Keep the marker fresh but record nothing; the filter is re-anchored
+    // on resume so paused movement never becomes distance or track.
+    nav.speedKmh = 0;
+    updateNavDisplay();
+    return;
   }
-  const gpsKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0 ? pos.coords.speed * 3.6 : null;
-  const rawKmh = gpsKmh ?? derivedKmh ?? nav.speedKmh;
-  // Smooth, and reject absurd jumps from GPS noise.
-  const saneKmh = Math.min(rawKmh, 80);
-  nav.speedKmh = nav.speedKmh * 0.55 + saneKmh * 0.45;
-  if (movedM < 2 && nav.speedKmh < 3) nav.speedKmh = Math.min(nav.speedKmh, movedM * 3.6);
+  if (accuracy > 60) {
+    nav.gpsMessage = `GPS精度が低いため記録を待っています（誤差約${Math.round(accuracy)}m）`;
+    updateNavDisplay();
+    return;
+  }
+  nav.gpsMessage = "";
+  nav.hasFix = true;
 
-  const pauseState = nav.autoPause.update({ t: now, speedKmh: nav.speedKmh, movedM });
-  const counting = pauseState === "moving" && !nav.manualPaused;
-  if (counting && nav.lastPoint && movedM >= 2 && movedM <= 120) {
-    nav.distanceM += movedM;
-    nav.maxSpeedKmh = Math.max(nav.maxSpeedKmh, nav.speedKmh);
+  const gpsSpeedKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
+    ? pos.coords.speed * 3.6 : null;
+  const sample = nav.sampleFilter.update({
+    lat: point.lat, lon: point.lon, t: now, gpsSpeedKmh, accuracyM: accuracy,
+  });
+  if (!sample.accepted) {
+    // GPS jump / out-of-order sample: keep the last believable speed on
+    // screen and add nothing to distance, max speed or the track.
+    if (sample.reason === "gps-jump") nav.gpsMessage = "GPSの跳びを除いて記録中";
+    updateNavDisplay();
+    return;
   }
 
-  const trackPoint = {
-    lat: point.lat, lon: point.lon, t: now,
-    ele: typeof pos.coords.altitude === "number" ? pos.coords.altitude : undefined,
-    speedKmh: Math.round(nav.speedKmh * 10) / 10,
-  };
+  // Display speed is lightly smoothed; the recorded maximum uses the
+  // plausibility-filtered sample speed so a brief real peak still counts.
+  nav.speedKmh = nav.speedKmh * 0.45 + sample.speedKmh * 0.55;
+  if (sample.rawMovedM < 2 && sample.speedKmh < 3) {
+    nav.speedKmh = Math.min(nav.speedKmh, sample.speedKmh);
+  }
+
+  const pauseState = nav.autoPause.update({
+    t: now, speedKmh: sample.speedKmh, movedM: sample.rawMovedM,
+  });
+  const counting = pauseState === "moving";
+  if (counting) {
+    nav.distanceM += sample.movedM;
+    nav.maxSpeedKmh = Math.max(nav.maxSpeedKmh, sample.speedKmh);
+  }
+
   const lastTrack = nav.track[nav.track.length - 1];
-  if (!lastTrack || haversine(lastTrack, point) >= 5 || now - lastTrack.t >= 10000) {
-    if (lastTrack && haversine(lastTrack, point) >= 10 && nav.speedKmh >= 3) {
+  const shouldRecordPoint = counting && (!lastTrack || sample.reanchored ||
+    haversine(lastTrack, point) >= 5 || now - lastTrack.t >= 10000);
+  if (shouldRecordPoint) {
+    if (lastTrack && haversine(lastTrack, point) >= 10 && sample.speedKmh >= 3) {
       nav.headingDeg = bearing(lastTrack, point);
     }
-    nav.track.push(trackPoint);
-    trackCasing.setLatLngs(nav.track.map((p) => [p.lat, p.lon]));
-    trackLine.setLatLngs(nav.track.map((p) => [p.lat, p.lon]));
+    nav.track.push({
+      lat: point.lat, lon: point.lon, t: now,
+      ele: typeof pos.coords.altitude === "number" ? pos.coords.altitude : undefined,
+      speedKmh: Math.round(sample.speedKmh * 10) / 10,
+    });
+    const latlngs = nav.track.map((p) => [p.lat, p.lon]);
+    trackCasing.setLatLngs(latlngs);
+    trackLine.setLatLngs(latlngs);
     const eles = nav.track.map((p) => p.ele).filter((v) => typeof v === "number");
     nav.gainM = eles.length >= 2 ? elevationGainLoss(eles, 5).gain : null;
   }
   nav.lastPoint = { ...point, t: now };
 
-  if (state.geometry.length > 1) {
+  if (nav.mode === "route" && state.geometry.length > 1) {
     const near = nearestOnPath(point, state.geometry);
     nav.progressM = Math.max(nav.progressM, Math.min(near.progress, state.distanceM || near.progress));
     $("off-route").classList.toggle("hidden", near.distance <= 60);
+  } else {
+    $("off-route").classList.add("hidden");
   }
   updateNextTurn();
   updateNavDisplay();
@@ -1991,24 +2035,86 @@ async function requestWakeLock() {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && nav.running) requestWakeLock();
 });
+window.addEventListener("beforeunload", (event) => {
+  if (!nav.running) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
 
-$("nav-start").addEventListener("click", () => {
-  if (!navigator.geolocation) { toast("このブラウザでは位置情報が使えません"); return; }
+function setRecordingUi(running) {
+  document.body.classList.toggle("nav-active", running);
+  document.body.classList.toggle("free-ride-active", running && nav.mode === "free");
+  $("record-start-options").classList.toggle("hidden", running);
+  $("nav-pause").classList.toggle("hidden", !running);
+  $("nav-finish").classList.toggle("hidden", !running);
+  if (!running) {
+    $("next-turn").classList.add("hidden");
+    $("off-route").classList.add("hidden");
+  }
+}
+
+async function stopRecording() {
+  nav.finishedElapsedMs = navElapsedMs();
+  nav.running = false;
+  setRecordingUi(false);
+  setTimeout(() => map.invalidateSize(), 60);
+  if (nav.watchId !== null) navigator.geolocation?.clearWatch(nav.watchId);
+  nav.watchId = null;
+  clearInterval(nav.timerId);
+  nav.timerId = null;
+  try { await nav.wakeLock?.release(); } catch { /* ignore */ }
+  nav.wakeLock = null;
+  nav.speedKmh = 0;
+  nav.gpsMessage = "";
+  $("nav-pause").textContent = "一時停止";
+  updateNavDisplay();
+}
+
+function onPositionError(err) {
+  const guidance = {
+    1: "位置情報が許可されていません。ブラウザ／端末の設定で、このサイトの位置情報を許可してからもう一度開始してください。",
+    2: "現在地を取得できません。空が見える場所で少し待ってください。記録は続いています。",
+    3: "GPSの取得がタイムアウトしました。空が見える場所で少し待ってください。記録は続いています。",
+  }[err.code] || `位置情報を取得できません（${err.message}）`;
+  nav.gpsMessage = guidance;
+  toast(guidance, 6000);
+  // Permission denied before any fix: end the empty session instead of
+  // leaving a timer running with no way to record.
+  if (err.code === 1 && !nav.hasFix && nav.track.length === 0) {
+    stopRecording();
+    return;
+  }
+  updateNavDisplay();
+}
+
+function startRecording(mode) {
+  if (nav.running) return;
+  if (!navigator.geolocation) {
+    toast("このブラウザでは位置情報が使えません。位置情報に対応したブラウザで開いてください。", 6000);
+    return;
+  }
+  if (mode === "route" && state.geometry.length < 2) {
+    toast("ナビするルートがまだありません。ルートを作成・計算するか、「記録開始」でフリーライドを記録してください。", 6000);
+    return;
+  }
+  activateTab("nav");
   Object.assign(nav, {
-    running: true, manualPaused: false, startedAt: Date.now(), lastTickAt: Date.now(),
+    running: true, mode, manualPaused: false,
+    startedAt: Date.now(), finishedElapsedMs: 0, lastTickAt: Date.now(),
     movingMs: 0, stoppedMs: 0, distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
-    lastPoint: null, track: [], progressM: 0, autoPause: new AutoPause(),
-    currentEle: null, headingDeg: null, gainM: null,
+    lastPoint: null, lastRawPoint: null, track: [], progressM: 0,
+    autoPause: new AutoPause(), sampleFilter: new RideSampleFilter(),
+    currentEle: null, headingDeg: null, gainM: null, hasFix: false, gpsMessage: "",
   });
-  document.body.classList.add("nav-active");
+  setRecordingUi(true);
   window.scrollTo(0, 0);
   setTimeout(() => map.invalidateSize(), 60);
   trackCasing.setLatLngs([]);
   trackLine.setLatLngs([]);
-  $("off-route").classList.add("hidden");
-  nav.watchId = navigator.geolocation.watchPosition(onPosition, (err) => {
-    toast(`位置情報を取得できません（${err.message}）`);
-  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
+  $("nav-pause").textContent = "一時停止";
+  nav.watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, {
+    enableHighAccuracy: true, maximumAge: 1000, timeout: 15000,
+  });
   nav.timerId = setInterval(() => {
     const now = Date.now();
     const delta = now - nav.lastTickAt;
@@ -2018,50 +2124,70 @@ $("nav-start").addEventListener("click", () => {
     updateNavDisplay();
   }, 500);
   requestWakeLock();
-  $("nav-start").classList.add("hidden");
-  $("nav-pause").classList.remove("hidden");
-  $("nav-finish").classList.remove("hidden");
   updateNavDisplay();
   updateNextTurn();
-  toast("ナビを開始しました。画面操作は止まってからね");
-});
+  toast(mode === "free"
+    ? "フリーライド記録を開始しました。画面操作は止まってからね"
+    : "ナビを開始しました。画面操作は止まってからね");
+}
+
+$("free-start-route").addEventListener("click", () => startRecording("free"));
+$("free-start").addEventListener("click", () => startRecording("free"));
+$("nav-start").addEventListener("click", () => startRecording("route"));
 
 $("nav-pause").addEventListener("click", () => {
+  if (!nav.running) return;
   nav.manualPaused = !nav.manualPaused;
+  if (!nav.manualPaused) {
+    // Re-anchor at the current position so movement during the pause is
+    // not counted as a jump, distance or track segment.
+    const anchor = nav.lastRawPoint
+      ? { ...nav.lastRawPoint, t: Date.now(), speedKmh: 0 } : null;
+    nav.sampleFilter.reset(anchor);
+    nav.autoPause = new AutoPause();
+    nav.gpsMessage = "";
+  }
   $("nav-pause").textContent = nav.manualPaused ? "再開" : "一時停止";
   updateNavDisplay();
 });
 
 $("nav-finish").addEventListener("click", async () => {
   if (!nav.running) return;
-  nav.running = false;
-  document.body.classList.remove("nav-active");
-  setTimeout(() => map.invalidateSize(), 60);
-  if (nav.watchId !== null) navigator.geolocation.clearWatch(nav.watchId);
-  clearInterval(nav.timerId);
-  try { await nav.wakeLock?.release(); } catch { /* ignore */ }
-  $("nav-start").classList.remove("hidden");
-  $("nav-pause").classList.add("hidden");
-  $("nav-finish").classList.add("hidden");
-  $("next-turn").classList.add("hidden");
-  $("off-route").classList.add("hidden");
+  const elapsedMs = navElapsedMs();
+  const summary = [
+    nav.mode === "free" ? "フリーライド記録を終了して履歴に保存しますか？" : "ナビを終了して履歴に保存しますか？",
+    `距離 ${formatDistance(nav.distanceM)}`,
+    `走行時間 ${formatDuration(nav.movingMs)} / 経過時間 ${formatDuration(elapsedMs)}`,
+    `平均 ${averageSpeedKmh(nav.distanceM, nav.movingMs).toFixed(1)} km/h / 最高 ${nav.maxSpeedKmh.toFixed(1)} km/h`,
+    "キャンセルすると記録を続けます。",
+  ].join("\n");
+  if (!window.confirm(summary)) return;
 
+  const mode = nav.mode;
+  const startedAt = nav.startedAt;
+  const movingMs = nav.movingMs;
+  const stoppedMs = nav.stoppedMs;
+  const distanceM = nav.distanceM;
+  const maxSpeedKmh = nav.maxSpeedKmh;
   const track = thinTrack(nav.track);
+  await stopRecording();
+
   const { gain, loss } = elevationGainLoss(track.map((p) => p.ele), 5);
   const ride = {
     id: newId("ride"),
-    startedAt: new Date(nav.startedAt).toISOString(),
+    rideType: mode, // "free" | "route" (synced with the rest of the ride)
+    startedAt: new Date(startedAt).toISOString(),
     finishedAt: new Date().toISOString(),
-    routeName: $("route-name").value.trim() || state.routeName || "",
-    distanceM: Math.round(nav.distanceM),
-    movingMs: Math.round(nav.movingMs),
-    elapsedMs: Math.round(navElapsedMs()),
-    stoppedMs: Math.round(nav.stoppedMs),
-    avgSpeedKmh: Math.round(averageSpeedKmh(nav.distanceM, nav.movingMs) * 10) / 10,
-    maxSpeedKmh: Math.round(nav.maxSpeedKmh * 10) / 10,
+    routeName: mode === "free" ? "フリーライド" : ($("route-name").value.trim() || state.routeName || "ルートナビ"),
+    distanceM: Math.round(distanceM),
+    movingMs: Math.round(movingMs),
+    elapsedMs: Math.round(elapsedMs),
+    stoppedMs: Math.round(stoppedMs),
+    avgSpeedKmh: Math.round(averageSpeedKmh(distanceM, movingMs) * 10) / 10,
+    maxSpeedKmh: Math.round(maxSpeedKmh * 10) / 10,
     gainM: Math.round(gain),
     lossM: Math.round(loss),
-    plannedDistanceM: Math.round(state.distanceM || 0),
+    plannedDistanceM: mode === "route" ? Math.round(state.distanceM || 0) : 0,
     memo: "",
     track,
     updatedAt: new Date().toISOString(),
@@ -2071,13 +2197,33 @@ $("nav-finish").addEventListener("click", async () => {
   } else {
     await db.put("rides", ride);
     syncManager.markDirty();
-    toast(`保存しました: ${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h`);
+    toast(`保存しました: ${formatDistance(ride.distanceM)}・平均${ride.avgSpeedKmh}km/h・最高${ride.maxSpeedKmh}km/h`);
+    activateTab("history");
   }
-  nav.speedKmh = 0;
   updateNavDisplay();
 });
 
 // ---------------- History ----------------
+function rideTypeOf(ride) {
+  if (ride.rideType === "free" || ride.rideType === "route") return ride.rideType;
+  // Rides saved before v18 have no rideType; a planned distance means
+  // they were route navigation, otherwise treat them as plain rides.
+  return ride.plannedDistanceM > 0 ? "route" : "free";
+}
+function rideTitle(ride) {
+  return ride.routeName || (rideTypeOf(ride) === "free" ? "フリーライド" : "ルートナビ");
+}
+function rideTypeBadge(ride) {
+  return rideTypeOf(ride) === "free"
+    ? '<span class="ride-type-badge">フリーライド</span>'
+    : '<span class="ride-type-badge route">ルートナビ</span>';
+}
+function downloadRideGpx(ride) {
+  const name = rideTitle(ride);
+  download(`ride-${ride.startedAt.slice(0, 10)}.gpx`,
+    toGpx({ name, points: ride.track || [], track: true }), "application/gpx+xml");
+}
+
 async function renderHistory() {
   const rides = visibleSyncRecords(await db.all("rides")).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
   const { total, months } = summarizeRides(rides);
@@ -2091,13 +2237,13 @@ async function renderHistory() {
   $("ride-list").innerHTML = rides.length
     ? rides.map((r) => `
       <li><div class="row">
-        <span class="grow"><strong>${esc(r.routeName || "ライド")}</strong>
+        <span class="grow">${rideTypeBadge(r)}<strong>${esc(rideTitle(r))}</strong>
           <span class="sub">${new Date(r.startedAt).toLocaleString("ja-JP")}・${formatDistance(r.distanceM)}・走行${formatDuration(r.movingMs)}・平均${r.avgSpeedKmh}km/h・最高${r.maxSpeedKmh}km/h・獲得${r.gainM}m</span></span>
         <button class="btn small-btn" data-ride-detail="${r.id}">詳細</button>
         <button class="btn small-btn" data-ride-gpx="${r.id}">GPX</button>
         <button class="btn small-btn danger" data-ride-delete="${r.id}">削除</button>
       </div></li>`).join("")
-    : `<li>走行履歴はまだありません。ナビで走って「終了して保存」するとここに残ります。</li>`;
+    : `<li>走行履歴はまだありません。ルートなしの「記録開始（フリーライド）」やルートナビで走って「終了して保存」すると、軌跡・距離・最高速度などがここに残ります。</li>`;
 
   $("ride-list").querySelectorAll("[data-ride-detail]").forEach((b) => b.addEventListener("click", async () => {
     const ride = await db.get("rides", b.dataset.rideDetail);
@@ -2105,7 +2251,7 @@ async function renderHistory() {
   }));
   $("ride-list").querySelectorAll("[data-ride-gpx]").forEach((b) => b.addEventListener("click", async () => {
     const ride = await db.get("rides", b.dataset.rideGpx);
-    if (ride) download(`ride-${ride.startedAt.slice(0, 10)}.gpx`, toGpx({ name: ride.routeName || "ライド", points: ride.track || [], track: true }), "application/gpx+xml");
+    if (ride) downloadRideGpx(ride);
   }));
   $("ride-list").querySelectorAll("[data-ride-delete]").forEach((b) => b.addEventListener("click", async () => {
     await db.put("rides", makeSyncTombstone(b.dataset.rideDelete));
@@ -2119,7 +2265,8 @@ function renderRideDetail(ride) {
   const box = $("ride-detail");
   box.classList.remove("hidden");
   box.innerHTML = `
-    <h2>${esc(ride.routeName || "ライド")} の詳細</h2>
+    <h2>${rideTypeBadge(ride)}${esc(rideTitle(ride))} の詳細</h2>
+    <p class="note">${new Date(ride.startedAt).toLocaleString("ja-JP")} 開始${ride.memo ? `・メモ: ${esc(ride.memo)}` : ""}</p>
     <div class="stats-card">
       <div><span class="stat-label">距離</span><span class="stat-value">${formatDistance(ride.distanceM)}</span></div>
       <div><span class="stat-label">走行時間</span><span class="stat-value">${formatDuration(ride.movingMs)}</span></div>
@@ -2128,6 +2275,7 @@ function renderRideDetail(ride) {
       <div><span class="stat-label">平均速度</span><span class="stat-value">${ride.avgSpeedKmh} km/h</span></div>
       <div><span class="stat-label">最高速度</span><span class="stat-value">${ride.maxSpeedKmh} km/h</span></div>
       <div><span class="stat-label">獲得標高</span><span class="stat-value">上り ${ride.gainM} m / 下り ${ride.lossM} m</span></div>
+      <div><span class="stat-label">記録の種類</span><span class="stat-value">${rideTypeOf(ride) === "free" ? "フリーライド（ルートなし）" : "ルートナビ"}</span></div>
       <div><span class="stat-label">計画距離</span><span class="stat-value">${ride.plannedDistanceM ? formatDistance(ride.plannedDistanceM) : "--"}</span></div>
     </div>
     <p class="note">速度（km/h）</p>
@@ -2137,11 +2285,15 @@ function renderRideDetail(ride) {
     <div class="search-row" style="margin-top:10px">
       <input id="ride-memo" type="text" placeholder="メモ" value="${esc(ride.memo || "")}">
       <button id="ride-memo-save" class="btn primary">メモ保存</button>
-    </div>`;
+      <button id="ride-detail-gpx" class="btn">GPX書き出し</button>
+    </div>
+    <p class="note">走った軌跡は地図上にオレンジの線で表示しています。</p>`;
   drawSeriesChart($("ride-speed-chart"), (ride.track || []).map((p) => p.speedKmh), "#1565c0");
   drawSeriesChart($("ride-ele-chart"), (ride.track || []).map((p) => p.ele), "#039be5");
   if (ride.track?.length) {
-    trackLine.setLatLngs(ride.track.map((p) => [p.lat, p.lon]));
+    const latlngs = ride.track.map((p) => [p.lat, p.lon]);
+    trackCasing.setLatLngs(latlngs);
+    trackLine.setLatLngs(latlngs);
     map.fitBounds(trackLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
   }
   $("ride-memo-save").addEventListener("click", async () => {
@@ -2151,6 +2303,7 @@ function renderRideDetail(ride) {
     syncManager.markDirty();
     toast("メモを保存しました");
   });
+  $("ride-detail-gpx").addEventListener("click", () => downloadRideGpx(ride));
   box.scrollIntoView({ behavior: "smooth" });
 }
 
