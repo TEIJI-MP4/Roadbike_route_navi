@@ -510,3 +510,18 @@ h1, h2, .tab, .btn, .map-chip { font-weight: 600; }
 .gain-value { font-size: 26px; line-height: 1.15; }
 .stat-sub { font-size: 12px; color: var(--muted); }
 .elevation-note { margin: 4px 2px 8px; font-size: 12px; }
+
+/* ---- v11: manual (sidewalk trace) pins ---- */
+.gpin.manual {
+  width: 28px; height: 28px; border-radius: 8px; background: #fff;
+  border: 2px solid #ef6c00; box-shadow: 0 1px 5px rgba(0,0,0,.35);
+  display: flex; align-items: center; justify-content: center;
+}
+.gpin.manual span {
+  position: static; color: #e65100; font-weight: 800; font-size: 13px; line-height: 1;
+}
+.manual-badge {
+  background: #fff3e0; color: #e65100; border: 1px solid #ffcc80;
+  border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 700;
+  vertical-align: 1px;
+}

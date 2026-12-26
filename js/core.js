@@ -309,12 +309,103 @@ export function compassLabel(deg) {
 // How far a tapped point may be from the nearest rideable road before we
 // refuse to place a pin. Zoomed out, one finger tap covers many metres,
 // so the allowance grows a little; the pin still always lands ON a road.
+// Wide arterial roads (国道248号など) have sidewalks far from the road
+// centreline OSRM snaps to, so a named national/prefectural/arterial road
+// gets extra allowance — still bounded, never "anywhere".
 export function snapThresholdM(zoom) {
-  if (!Number.isFinite(zoom)) return 75;
-  if (zoom >= 15) return 75;
-  if (zoom >= 14) return 100;
-  if (zoom >= 13) return 125;
-  return 150;
+  if (!Number.isFinite(zoom)) return 90;
+  if (zoom >= 15) return 90;
+  if (zoom >= 14) return 115;
+  if (zoom >= 13) return 140;
+  return 165;
+}
+
+export function isMajorRoadName(name = "") {
+  return /国道|県道|都道|府道|道道|バイパス|幹線|環状|大通り|通り/.test(String(name));
+}
+
+export function snapAllowanceM(baseMaxM, roadName = "") {
+  const base = Number.isFinite(baseMaxM) && baseMaxM > 0 ? baseMaxM : 90;
+  return isMajorRoadName(roadName) ? Math.min(base + 70, 260) : base;
+}
+
+// ---- Mixed manual / road routing ----
+// A waypoint may be manual (歩道・手動ピン: placed exactly where tapped,
+// no road snap). Segments touching a manual pin connect straight, exactly
+// as traced; runs of normal pins route along roads in one OSRM request.
+export function planRouteSegments(waypoints, style = "road") {
+  if (!waypoints || waypoints.length < 2) return [];
+  const segments = [];
+  let i = 0;
+  while (i < waypoints.length - 1) {
+    if (style !== "straight" && !waypoints[i].manual && !waypoints[i + 1].manual) {
+      let j = i + 1;
+      while (j + 1 < waypoints.length && !waypoints[j + 1].manual) j += 1;
+      segments.push({ kind: "road", fromIndex: i, toIndex: j, points: waypoints.slice(i, j + 1) });
+      i = j;
+    } else {
+      segments.push({ kind: "manual", fromIndex: i, toIndex: i + 1, points: [waypoints[i], waypoints[i + 1]] });
+      i += 1;
+    }
+  }
+  return segments;
+}
+
+// Maneuver steps for a straight (manual) stretch. `waypoints` is the whole
+// route so depart/arrive/turn labels use global positions; only the steps
+// for indices [fromIndex, toIndex] are returned, with alongM offset.
+export function buildStraightSteps(waypoints, { fromIndex = 0, toIndex = waypoints.length - 1, alongOffset = 0 } = {}) {
+  const steps = [];
+  let along = alongOffset;
+  for (let i = fromIndex; i <= toIndex; i++) {
+    if (i > fromIndex) along += haversine(waypoints[i - 1], waypoints[i]);
+    let modifier = "straight";
+    if (i > 0 && i < waypoints.length - 1) {
+      const turn = ((bearing(waypoints[i], waypoints[i + 1]) - bearing(waypoints[i - 1], waypoints[i]) + 540) % 360) - 180;
+      modifier = turn < -25 ? "left" : turn > 25 ? "right" : "straight";
+    }
+    steps.push({
+      lat: waypoints[i].lat, lon: waypoints[i].lon,
+      type: i === 0 ? "depart" : i === waypoints.length - 1 ? "arrive" : "turn",
+      modifier, name: waypoints[i].name || "", ref: "",
+      distance: i < waypoints.length - 1 ? haversine(waypoints[i], waypoints[i + 1]) : 0,
+      alongM: along,
+    });
+  }
+  return steps;
+}
+
+// Join per-segment results ({geometry, steps, distance}) into one route:
+// geometry is concatenated without duplicating junction points, step
+// alongM values are shifted by the distance already covered, and a
+// junction step that duplicates the previous segment's last step (same
+// spot, e.g. OSRM "arrive" at a manual boundary) is dropped unless it is
+// the final arrival.
+export function combineRouteParts(parts) {
+  const geometry = [];
+  const steps = [];
+  let distance = 0;
+  for (const part of parts || []) {
+    for (const p of part.geometry || []) {
+      const last = geometry[geometry.length - 1];
+      if (last && haversine(last, p) < 1) continue;
+      geometry.push({ lat: p.lat, lon: p.lon });
+    }
+    for (const step of part.steps || []) {
+      const shifted = { ...step, alongM: (step.alongM || 0) + distance };
+      const prev = steps[steps.length - 1];
+      if (prev && Math.abs(prev.alongM - shifted.alongM) < 1) {
+        // Junction duplicate: a road segment ends with "arrive" and the
+        // next (manual) segment starts with the real turn — keep the turn.
+        // Otherwise keep the first step (e.g. manual turn over OSRM depart).
+        if (prev.type === "arrive" && shifted.type !== "arrive") steps[steps.length - 1] = shifted;
+        continue;
+      }
+      steps.push(shifted);
+    }
+    distance += part.distance || 0;
+  }
+  return { geometry, steps, distance };
 }
 
 // Parse one OSRM route object (all waypoints in a single request) into

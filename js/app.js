@@ -4,10 +4,11 @@ import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, roadShields,
-} from "./core.js?v=10";
-import { db, newId, getSetting, setSetting } from "./db.js?v=10";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=10";
+  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, roadShields,
+  planRouteSegments, buildStraightSteps, combineRouteParts,
+} from "./core.js?v=11";
+import { db, newId, getSetting, setSetting } from "./db.js?v=11";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=11";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -49,8 +50,8 @@ function download(filename, text, type = "application/octet-stream") {
 
 // ---------------- State ----------------
 const state = {
-  mode: "waypoint", // "waypoint" | "check"
-  waypoints: [], // {lat, lon, name}
+  mode: "waypoint", // "waypoint" | "manual" | "check"
+  waypoints: [], // {lat, lon, name, manual?} manual = 歩道・手動ピン（スナップなし）
   geometry: [], // routed polyline [{lat, lon}]
   steps: [], // maneuvers {lat, lon, type, modifier, name, alongM}
   distanceM: 0,
@@ -634,6 +635,9 @@ const routeLine = L.polyline([], { color: "#1565c0", weight: 5, opacity: 0.95 })
 const trackCasing = L.polyline([], { color: "#ffffff", weight: 8, opacity: 0.9 }).addTo(map);
 const trackLine = L.polyline([], { color: "#1565c0", weight: 4, opacity: 0.9 }).addTo(map);
 const shieldLayer = L.layerGroup().addTo(map);
+const manualPreview = L.polyline([], {
+  color: "#ef6c00", weight: 4, opacity: 0.85, dashArray: "2 8", lineCap: "round",
+}).addTo(map);
 const waypointLayer = L.layerGroup().addTo(map);
 const poiLayer = L.layerGroup().addTo(map);
 const checkLayer = L.layerGroup().addTo(map);
@@ -668,19 +672,46 @@ function renderRoadShields() {
 
 function renderWaypoints() {
   waypointLayer.clearLayers();
+  // Dashed preview of the hand-traced (manual) stretches, so tracing a
+  // sidewalk is visible before pressing ルート計算.
+  const previewRuns = [];
+  for (let i = 1; i < state.waypoints.length; i++) {
+    if (state.waypoints[i].manual || state.waypoints[i - 1].manual) {
+      previewRuns.push([[state.waypoints[i - 1].lat, state.waypoints[i - 1].lon],
+        [state.waypoints[i].lat, state.waypoints[i].lon]]);
+    }
+  }
+  manualPreview.setLatLngs(previewRuns);
   state.waypoints.forEach((wp, i) => {
-    const cls = i === 0 ? "gpin start" : i === state.waypoints.length - 1 && i > 0 ? "gpin goal" : "gpin";
+    const cls = wp.manual ? "gpin manual"
+      : i === 0 ? "gpin start" : i === state.waypoints.length - 1 && i > 0 ? "gpin goal" : "gpin";
     const marker = L.marker([wp.lat, wp.lon], {
       draggable: true,
+      title: wp.manual ? "歩道・手動ピン" : "経由地",
       icon: L.divIcon({
         className: "",
-        html: `<div class="${cls}"><svg viewBox="0 0 24 32" width="30" height="40" aria-hidden="true"><path d="M12 0C5.9 0 1 4.9 1 11c0 7.6 9.4 19.4 9.8 19.9a1.6 1.6 0 0 0 2.4 0C13.6 30.4 23 18.6 23 11 23 4.9 18.1 0 12 0z"/></svg><span>${i + 1}</span></div>`,
-        iconSize: [30, 40], iconAnchor: [15, 38],
+        html: wp.manual
+          ? `<div class="${cls}"><span>${i + 1}</span></div>`
+          : `<div class="${cls}"><svg viewBox="0 0 24 32" width="30" height="40" aria-hidden="true"><path d="M12 0C5.9 0 1 4.9 1 11c0 7.6 9.4 19.4 9.8 19.9a1.6 1.6 0 0 0 2.4 0C13.6 30.4 23 18.6 23 11 23 4.9 18.1 0 12 0z"/></svg><span>${i + 1}</span></div>`,
+        iconSize: wp.manual ? [28, 28] : [30, 40],
+        iconAnchor: wp.manual ? [14, 14] : [15, 38],
       }),
     }).addTo(waypointLayer);
     marker.on("dragstart", () => snapshot());
     marker.on("dragend", async () => {
       const ll = marker.getLatLng();
+      if (wp.manual) {
+        // Hand-traced pins stay exactly where they are dropped.
+        if (!inTargetBbox({ lat: ll.lat, lon: ll.lng })) {
+          toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
+          renderWaypoints();
+          return;
+        }
+        state.waypoints[i] = { ...state.waypoints[i], lat: ll.lat, lon: ll.lng };
+        invalidateRoute();
+        renderWaypoints();
+        return;
+      }
       const snapped = await snapPoint({ lat: ll.lat, lon: ll.lng }, snapThresholdM(map.getZoom()));
       if (!snapped) { renderWaypoints(); return; } // revert to previous spot
       state.waypoints[i] = { ...state.waypoints[i], lat: snapped.lat, lon: snapped.lon };
@@ -693,7 +724,7 @@ function renderWaypoints() {
   list.innerHTML = state.waypoints.length
     ? state.waypoints.map((wp, i) => `
       <li><div class="row">
-        <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}
+        <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}
           <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
         <button class="btn small-btn" data-focus-wp="${i}">地図</button>
         <a class="btn small-btn" target="_blank" rel="noopener" href="${streetViewUrl(wp)}">ストリートビュー</a>
@@ -712,9 +743,11 @@ function renderWaypoints() {
   }));
 }
 
-// Pins must land on a rideable road: snap via OSRM nearest, refuse when the
-// tapped point is too far from any road. Never place a pin off-road, and
-// ignore rapid repeat taps while a snap request is in flight.
+// Normal pins must land on a rideable road: snap via OSRM nearest, refuse
+// when the tapped point is too far from any road (with extra allowance on
+// wide arterial roads, whose sidewalks sit far from the centreline).
+// Sidewalks themselves are traced with manual pins instead (no snap).
+// Ignore rapid repeat taps while a snap request is in flight.
 let snapInFlight = false;
 async function snapPoint(point, maxSnapM) {
   if (!inTargetBbox(point)) {
@@ -729,8 +762,8 @@ async function snapPoint(point, maxSnapM) {
       toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
       return null;
     }
-    if (snapped.distance > maxSnapM) {
-      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップしてください`);
+    if (snapped.distance > snapAllowanceM(maxSnapM, snapped.name)) {
+      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップするか、「歩道・手動ピン」でなぞってください`, 4500);
       return null;
     }
     return snapped;
@@ -753,8 +786,26 @@ async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZo
   return true;
 }
 
+// Manual (歩道・手動) pins: placed exactly where tapped, no road snap, so
+// a sidewalk along a wide road like 国道248号 can be traced by hand.
+function addManualWaypoint(point) {
+  if (!inTargetBbox(point)) {
+    toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
+    return false;
+  }
+  snapshot();
+  state.waypoints.push({ lat: point.lat, lon: point.lon, name: "歩道・手動ピン", manual: true });
+  invalidateRoute();
+  renderWaypoints();
+  return true;
+}
+
 map.on("click", async (e) => {
   const point = { lat: e.latlng.lat, lon: e.latlng.lng };
+  if (state.mode === "manual") {
+    addManualWaypoint(point);
+    return;
+  }
   if (state.mode === "check") {
     if (!inTargetBbox(point)) { toast("対象範囲は岐阜県・愛知県です"); return; }
     const check = { id: newId("check"), ...point, status: "unknown", memo: "", createdAt: new Date().toISOString() };
@@ -781,21 +832,25 @@ document.querySelectorAll(".tab").forEach((tab) => {
 function setMode(mode) {
   state.mode = mode;
   $("mode-waypoint").classList.toggle("active", mode === "waypoint");
+  $("mode-manual").classList.toggle("active", mode === "manual");
   $("mode-check").classList.toggle("active", mode === "check");
   document.querySelectorAll("[data-mode-btn]").forEach((b) =>
     b.classList.toggle("active", b.dataset.modeBtn === mode));
   document.querySelectorAll("[data-chip]").forEach((b) => {
-    if (b.dataset.chip === "waypoint" || b.dataset.chip === "check") {
+    if (["waypoint", "manual", "check"].includes(b.dataset.chip)) {
       b.classList.toggle("active", b.dataset.chip === mode);
     }
   });
   const hint = mode === "waypoint"
     ? "道の近くをタップして経由地を追加（ピンは道の上に置かれます）"
-    : "地図をタップして歩道チェック地点を追加";
+    : mode === "manual"
+      ? "歩道を通る区間は、歩道の上をタップして手動ピンでなぞってください（タップした場所にそのまま置かれます）"
+      : "地図をタップして歩道チェック地点を追加";
   $("map-hint").textContent = hint;
   $("fs-hint").textContent = hint;
 }
 $("mode-waypoint").addEventListener("click", () => setMode("waypoint"));
+$("mode-manual").addEventListener("click", () => setMode("manual"));
 $("mode-check").addEventListener("click", () => setMode("check"));
 document.querySelectorAll("[data-mode-btn]").forEach((b) =>
   b.addEventListener("click", () => setMode(b.dataset.modeBtn)));
@@ -931,25 +986,37 @@ function renderRouteStats() {
   }
 }
 
-// One OSRM request for all waypoints, then elevation in the same flow.
-// Area limiting is the bbox check on every pin (snap/search/current) plus
-// prefecture filtering of search results; the old per-waypoint reverse
-// geocoding (1.1s apart, no timeout) is gone.
+// Road runs go to OSRM (one request per run of normal pins); stretches
+// touching a manual （歩道・手動） pin connect straight, exactly as traced.
+// Parts are joined with combineRouteParts, then elevation runs in the
+// same flow. Area limiting is the bbox check on every pin
+// (snap/search/current/manual) plus prefecture filtering of search results.
 async function doCalc() {
   if (state.waypoints.length < 2) { toast("経由地を2つ以上置いてください"); return; }
   await withBusy([$("calc-btn"), $("fs-calc")], "ルート計算中…", async (setLabel) => {
     const style = $("route-style").value;
-    if (style === "straight") {
-      state.geometry = state.waypoints.map((w) => ({ lat: w.lat, lon: w.lon }));
-      state.distanceM = pathDistance(state.geometry);
-      state.steps = buildStraightSteps(state.waypoints);
-    } else {
-      const route = await routeWaypoints(state.waypoints);
-      state.geometry = route.geometry;
-      state.steps = route.steps;
-      state.distanceM = route.distance;
-      if (route.fromCache) toast("保存済みルートを再利用しました（通信なし）");
+    const segments = planRouteSegments(state.waypoints, style);
+    const parts = [];
+    let usedCache = false;
+    for (const seg of segments) {
+      if (seg.kind === "road") {
+        const route = await routeWaypoints(seg.points);
+        if (route.fromCache) usedCache = true;
+        parts.push(route);
+      } else {
+        const geometry = seg.points.map((w) => ({ lat: w.lat, lon: w.lon }));
+        parts.push({
+          geometry,
+          distance: pathDistance(geometry),
+          steps: buildStraightSteps(state.waypoints, { fromIndex: seg.fromIndex, toIndex: seg.toIndex }),
+        });
+      }
     }
+    const joined = combineRouteParts(parts);
+    state.geometry = joined.geometry;
+    state.steps = joined.steps;
+    state.distanceM = joined.distance;
+    if (usedCache) toast("保存済みルートを再利用しました（通信なし）");
     state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
     state.elevationProfile = null;
     state.pois = state.pois.filter((poi) => poi.centerDistM != null)
@@ -972,25 +1039,6 @@ $("avg-speed").addEventListener("change", async (e) => {
   await setSetting("avgSpeedKmh", state.avgSpeedKmh);
   renderRouteStats();
 });
-
-function buildStraightSteps(waypoints) {
-  const steps = [];
-  let along = 0;
-  for (let i = 0; i < waypoints.length; i++) {
-    if (i > 0) along += haversine(waypoints[i - 1], waypoints[i]);
-    let modifier = "straight";
-    if (i > 0 && i < waypoints.length - 1) {
-      const turn = ((bearing(waypoints[i], waypoints[i + 1]) - bearing(waypoints[i - 1], waypoints[i]) + 540) % 360) - 180;
-      modifier = turn < -25 ? "left" : turn > 25 ? "right" : "straight";
-    }
-    steps.push({
-      lat: waypoints[i].lat, lon: waypoints[i].lon,
-      type: i === 0 ? "depart" : i === waypoints.length - 1 ? "arrive" : "turn",
-      modifier, name: waypoints[i].name || "", alongM: along,
-    });
-  }
-  return steps;
-}
 
 // ---------------- Elevation ----------------
 // Runs automatically right after route calculation; on failure the reason
@@ -1162,7 +1210,7 @@ $("poi-btn").addEventListener("click", async () => {
 document.querySelectorAll("[data-chip]").forEach((chip) => {
   chip.addEventListener("click", async () => {
     const kind = chip.dataset.chip;
-    if (kind === "waypoint" || kind === "check") { setMode(kind); return; }
+    if (kind === "waypoint" || kind === "manual" || kind === "check") { setMode(kind); return; }
     $("show-convenience").checked = kind === "convenience";
     $("show-toilets").checked = kind === "toilets";
     document.querySelectorAll("[data-chip]").forEach((b) => {

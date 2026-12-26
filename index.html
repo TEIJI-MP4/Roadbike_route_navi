@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=10">
+<link rel="stylesheet" href="css/styles.css?v=11">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v10</span>
+  <span class="version-badge" title="アプリのバージョン">v11</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -34,6 +34,7 @@
     <ul id="search-results" class="list search-results-overlay"></ul>
     <div class="map-chips" aria-label="地図のカテゴリ">
       <button class="map-chip active" data-chip="waypoint"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.4 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.4"/></svg>経由地</button>
+      <button class="map-chip" data-chip="manual"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19c4-1 4-6 8-7s4-5 8-6" stroke-dasharray="3 3"/><rect x="2.5" y="17.5" width="4" height="4" rx="1"/><rect x="17.5" y="3.5" width="4" height="4" rx="1"/></svg>歩道・手動ピン</button>
       <button class="map-chip" data-chip="convenience"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10.5 5.2 4h13.6L20 10.5"/><path d="M4 10.5a2.7 2.7 0 0 0 5.3 0 2.7 2.7 0 0 0 5.4 0 2.7 2.7 0 0 0 5.3 0"/><path d="M5.5 13.5V20h13v-6.5"/><path d="M9.5 20v-4h5v4"/></svg>コンビニ</button>
       <button class="map-chip" data-chip="toilets"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="4.5" r="1.8"/><path d="M7 8v5M4.8 10.5h4.4M7 13l-1.6 7M7 13l1.6 7"/><circle cx="16.5" cy="4.5" r="1.8"/><path d="M14.8 20l.8-5.5h1.8l.8 5.5M14.6 14.5 16.5 8l1.9 6.5M13.9 11h5.2"/></svg>トイレ</button>
       <button class="map-chip" data-chip="check"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13" cy="4.2" r="1.8"/><path d="M12.5 7.5 10 11l2 2.5.8 4.5M12 13.5 9.5 17l-2 3.5M10 11l-2.8 1.8M12.5 7.5l2.3 2 2.7.8"/></svg>歩道チェック</button>
@@ -55,6 +56,7 @@
   <div id="fs-overlay" class="fs-overlay hidden">
     <div class="fs-row">
       <button class="btn toggle active" data-mode-btn="waypoint">経由地</button>
+      <button class="btn toggle" data-mode-btn="manual">歩道・手動ピン</button>
       <button class="btn toggle" data-mode-btn="check">歩道チェック</button>
       <button id="fs-exit" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>全画面を終了</button>
     </div>
@@ -79,6 +81,7 @@
   <section id="tab-route" class="panel active">
     <div class="toolbar">
       <button id="mode-waypoint" class="btn toggle active">経由地</button>
+      <button id="mode-manual" class="btn toggle">歩道・手動ピン</button>
       <button id="mode-check" class="btn toggle">歩道チェック</button>
       <button id="add-current" class="btn">現在地を追加</button>
       <button id="undo-btn" class="btn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 5.5 4.5 9.5l4 4"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/></svg>戻す</button>
@@ -87,7 +90,7 @@
     <div class="toolbar">
       <label class="inline-label">つなぎ方
         <select id="route-style">
-          <option value="road" selected>道路に沿う（自転車ルート）</option>
+          <option value="road" selected>道路に沿う（手動区間は直線）</option>
           <option value="straight">直線でつなぐ（手動）</option>
         </select>
       </label>
@@ -121,7 +124,7 @@
       <button id="elevation-btn" class="btn">標高を取得</button>
       <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
-    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。道から離れた場所をタップすると追加されません。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
+    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は「歩道・手動ピン」に切り替えて、歩道の上をタップしてなぞってください（オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります）。通常ピンと手動ピンは混ぜて使えます。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
     <h2>経由地</h2>
     <ol id="waypoint-list" class="list numbered"></ol>
@@ -199,7 +202,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v10</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v11</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -236,6 +239,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=10"></script>
+<script type="module" src="js/app.js?v=11"></script>
 </body>
 </html>
