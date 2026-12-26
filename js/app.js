@@ -4,12 +4,12 @@ import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, roadShields,
+  turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, shouldAskSnapChoice, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute,
-} from "./core.js?v=14";
-import { db, newId, getSetting, setSetting } from "./db.js?v=14";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=14";
+} from "./core.js?v=15";
+import { db, newId, getSetting, setSetting } from "./db.js?v=15";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=15";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -736,9 +736,10 @@ function renderWaypoints() {
         renderWaypoints();
         return;
       }
-      const snapped = await snapPoint({ lat: ll.lat, lon: ll.lng }, snapThresholdM(map.getZoom()));
+      const snapped = await snapPoint({ lat: ll.lat, lon: ll.lng }, snapThresholdM(map.getZoom()), { askChoice: true });
       if (!snapped) { renderWaypoints(); return; } // revert to previous spot
-      state.waypoints[i] = { ...state.waypoints[i], lat: snapped.lat, lon: snapped.lon };
+      state.waypoints[i] = { ...state.waypoints[i], lat: snapped.lat, lon: snapped.lon,
+        roadName: snapped.name || "", roadProfile: snapped.profile || "bike" };
       invalidateRoute();
       renderWaypoints();
       warnSnapOffset(snapped.distance);
@@ -749,7 +750,7 @@ function renderWaypoints() {
   list.innerHTML = state.waypoints.length
     ? state.waypoints.map((wp, i) => `
       <li><div class="row">
-        <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}
+        <span class="grow"><strong>${i + 1}.</strong> ${esc(wp.name || "地図上の地点")}${wp.manual ? ' <span class="manual-badge">手動</span>' : ""}${!wp.manual && wp.roadName && wp.roadName !== wp.name ? ` <span class="road-badge">${esc(wp.roadName)}</span>` : ""}
           <span class="sub">${wp.lat.toFixed(5)}, ${wp.lon.toFixed(5)}</span></span>
         <button class="btn small-btn ${wp.manual ? "manual-toggle-btn is-manual" : "manual-toggle-btn"}" data-toggle-manual-wp="${i}">${wp.manual ? "通常に戻す" : "手動に変える"}</button>
         <button class="btn small-btn" data-focus-wp="${i}">地図</button>
@@ -778,7 +779,38 @@ function renderWaypoints() {
 // Sidewalks themselves are traced with manual pins instead (no snap).
 // Ignore rapid repeat taps while a snap request is in flight.
 let snapInFlight = false;
-async function snapPoint(point, maxSnapM) {
+
+// "Which road?" picker: shown when two distinct roads are close to the
+// tap (e.g. 国道248号 and the side street beside it). Mouse- and
+// touch-friendly buttons; cancel leaves no pin.
+function chooseSnapCandidate(candidates) {
+  return new Promise((resolve) => {
+    const modal = $("snap-modal");
+    const list = $("snap-candidate-list");
+    list.innerHTML = candidates.slice(0, 4).map((c, i) => `
+      <button class="btn snap-candidate" data-snap-choice="${i}">
+        <span class="grow"><strong>${esc(c.name || "名前のない道")}</strong>
+        <span class="sub">タップ位置から約${Math.round(c.distance)}m${c.profile === "car" ? "・国道などの幹線道路" : ""}</span></span>
+      </button>`).join("");
+    const done = (value) => {
+      modal.classList.add("hidden");
+      list.querySelectorAll("[data-snap-choice]").forEach((b) => b.removeEventListener("click", onPick));
+      $("snap-modal-cancel").removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      resolve(value);
+    };
+    const onPick = (e) => done(candidates[Number(e.currentTarget.dataset.snapChoice)]);
+    const onCancel = () => done(null);
+    const onBackdrop = (e) => { if (e.target === modal) done(null); };
+    list.querySelectorAll("[data-snap-choice]").forEach((b) => b.addEventListener("click", onPick));
+    $("snap-modal-cancel").addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    modal.classList.remove("hidden");
+    list.querySelector("[data-snap-choice]")?.focus();
+  });
+}
+
+async function snapPoint(point, maxSnapM, { askChoice = false } = {}) {
   if (!inTargetBbox(point)) {
     toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
     return null;
@@ -786,16 +818,18 @@ async function snapPoint(point, maxSnapM) {
   if (snapInFlight) { toast("道を確認中です。少し待ってね"); return null; }
   snapInFlight = true;
   try {
-    const snapped = await snapToRoad(point);
-    if (!inTargetBbox(snapped)) {
-      toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
+    const { candidates } = await snapCandidates(point);
+    const usable = candidates.filter((c) =>
+      inTargetBbox(c) && c.distance <= snapAllowanceM(maxSnapM, c.name, map.getZoom()));
+    if (!usable.length) {
+      const nearest = candidates[0];
+      toast(`道から約${Math.round(nearest?.distance ?? 0)}m離れています。道の近くをクリック／タップするか、歩道の上を右クリック・長押し／「歩道・手動ピン」でなぞってください`, 4500);
       return null;
     }
-    if (snapped.distance > snapAllowanceM(maxSnapM, snapped.name, map.getZoom())) {
-      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップするか、歩道の上を長押し／「歩道・手動ピン」でなぞってください`, 4500);
-      return null;
+    if (askChoice && shouldAskSnapChoice(usable)) {
+      return await chooseSnapCandidate(usable);
     }
-    return snapped;
+    return usable[0];
   } catch (err) {
     toast(err.message || "道を確認できませんでした");
     return null;
@@ -811,11 +845,12 @@ function warnSnapOffset(distanceM) {
   }
 }
 
-async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom()), { warnOffset = false } = {}) {
-  const snapped = await snapPoint(point, maxSnapM);
+async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom()), { warnOffset = false, askChoice = false } = {}) {
+  const snapped = await snapPoint(point, maxSnapM, { askChoice });
   if (!snapped) return false;
   snapshot();
-  state.waypoints.push({ lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "" });
+  state.waypoints.push({ lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "",
+    roadName: snapped.name || "", roadProfile: snapped.profile || "bike" });
   invalidateRoute();
   renderWaypoints();
   if (warnOffset) warnSnapOffset(snapped.distance);
@@ -851,7 +886,7 @@ async function toggleWaypointManual(index) {
     toast("手動ピンに変えました。ドラッグでそのまま移動できます", 4200);
     return;
   }
-  const snapped = await snapPoint({ lat: wp.lat, lon: wp.lon }, snapThresholdM(map.getZoom()));
+  const snapped = await snapPoint({ lat: wp.lat, lon: wp.lon }, snapThresholdM(map.getZoom()), { askChoice: true });
   if (!snapped) return; // stays manual; snapPoint already explained why
   snapshot();
   state.waypoints[index] = {
@@ -859,6 +894,8 @@ async function toggleWaypointManual(index) {
     lat: snapped.lat,
     lon: snapped.lon,
     name: wp.name === "歩道・手動ピン" ? (snapped.name || "") : wp.name,
+    roadName: snapped.name || "",
+    roadProfile: snapped.profile || "bike",
     manual: false,
   };
   invalidateRoute();
@@ -987,7 +1024,7 @@ map.on("click", async (e) => {
     toast("歩道チェック地点を追加しました");
     return;
   }
-  await addWaypoint(point, "", snapThresholdM(map.getZoom()), { warnOffset: true });
+  await addWaypoint(point, "", snapThresholdM(map.getZoom()), { warnOffset: true, askChoice: true });
 });
 
 // ---------------- Tabs / modes ----------------
@@ -1022,7 +1059,7 @@ function setMode(mode) {
   document.body.classList.toggle("manual-mode", mode === "manual");
   $("manual-mode-banner").classList.toggle("hidden", mode !== "manual");
   const hint = mode === "waypoint"
-    ? "道の近くをタップして経由地を追加（歩道に置くときは長押し）"
+    ? "道をクリック／タップして経由地を追加（国道も選べます。歩道は右クリック・長押しで手動ピン）"
     : mode === "manual"
       ? "手動ピン：タップした場所にそのまま置かれます（歩道の上をタップしてなぞってください）"
       : "地図をタップして歩道チェック地点を追加";
@@ -1178,10 +1215,12 @@ async function doCalc() {
     const segments = planRouteSegments(state.waypoints, style);
     const parts = [];
     let usedCache = false;
+    let usedCarProfile = false;
     for (const seg of segments) {
       if (seg.kind === "road") {
         const route = await routeWaypoints(seg.points);
         if (route.fromCache) usedCache = true;
+        if (route.profile === "car") usedCarProfile = true;
         parts.push(route);
       } else {
         const geometry = seg.points.map((w) => ({ lat: w.lat, lon: w.lon }));
@@ -1196,7 +1235,8 @@ async function doCalc() {
     state.geometry = joined.geometry;
     state.steps = joined.steps;
     state.distanceM = joined.distance;
-    if (usedCache) toast("保存済みルートを再利用しました（通信なし）");
+    if (usedCarProfile) toast("国道など幹線道路を通る区間を含みます。自転車通行可否は現地の標識で確認してください", 5500);
+    else if (usedCache) toast("保存済みルートを再利用しました（通信なし）");
     state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
     state.elevationProfile = null;
     state.pois = state.pois.filter((poi) => poi.centerDistM != null)

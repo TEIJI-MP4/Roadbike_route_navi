@@ -332,6 +332,57 @@ export function isMajorRoadName(name = "") {
   return /国道|県道|都道|府道|道道|バイパス|幹線|環状|大通り|通り/.test(String(name));
 }
 
+// Expressways / motorways must never become a bicycle pin, even though
+// the car profile (needed for trunk roads, see below) can see them.
+export function isExpresswayName(name = "") {
+  return /高速|自動車道|有料道路|ジャンクション|インターチェンジ/.test(String(name));
+}
+
+// The FOSSGIS OSRM bicycle profile EXCLUDES trunk roads (highway=trunk),
+// which is what most national routes are in OSM (国道248号 verified
+// 2026-12-26 at 豊田/瀬戸/多治見: routed-bike nearest snapped to a side
+// street 7-69m away, routed-car snapped to 国道248号 at ~0m). So pins
+// need candidates from BOTH profiles: bike for ordinary streets, car for
+// trunk/national roads a bicycle may legally use (signs permitting).
+// Merge + dedupe: same spot from both profiles collapses to one candidate
+// (bike wins, it is the bicycle-legal one); expressways are dropped.
+export function mergeSnapCandidates(bikeList = [], carList = []) {
+  const out = [];
+  const add = (c, profile) => {
+    if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) return;
+    if (profile === "car" && isExpresswayName(c.name)) return;
+    // Same road seen by both profiles lands within a few metres; a
+    // parallel side street is further away and must stay a separate choice.
+    const dup = out.find((o) => haversine(o, c) < 6 &&
+      (o.name === (c.name || "") || !o.name || !c.name));
+    if (dup) {
+      if (!dup.name && c.name) dup.name = c.name;
+      return;
+    }
+    out.push({ lat: c.lat, lon: c.lon, distance: c.distance ?? 0, name: c.name || "", profile });
+  };
+  for (const c of bikeList) add(c, "bike");
+  for (const c of carList) add(c, "car");
+  return out.sort((a, b) => a.distance - b.distance);
+}
+
+// Ask "which road?" only when another distinct road is genuinely close to
+// the tap (parallel side street vs 国道248号), not at every junction.
+export function shouldAskSnapChoice(candidates) {
+  if (!candidates || candidates.length < 2) return false;
+  const [first, second] = candidates;
+  return second.distance <= 70 && second.distance - first.distance <= 50;
+}
+
+// A road segment needs the car profile when any pin sits on a trunk /
+// national road the bicycle profile cannot route on at all. Otherwise the
+// bicycle profile stays in charge (it avoids trunk roads by design).
+export function routeProfileFor(points) {
+  const needsCar = (points || []).some((w) =>
+    w.roadProfile === "car" || /国道|バイパス/.test(w.roadName || w.name || ""));
+  return needsCar ? "car" : "bike";
+}
+
 export function snapAllowanceM(baseMaxM, roadName = "", zoom = NaN) {
   const base = Number.isFinite(baseMaxM) && baseMaxM > 0 ? baseMaxM : 90;
   if (!isMajorRoadName(roadName)) return base;
@@ -559,8 +610,9 @@ export function shareRoutePayload(route) {
     .map((w) => {
       const entry = [round5(w.lat), round5(w.lon)];
       const name = String(w.name || "").slice(0, 80);
-      if (name || w.manual) entry.push(name);
-      if (w.manual) entry.push(1);
+      const flag = w.manual ? 1 : (w.roadProfile === "car" ? 2 : 0);
+      if (name || flag) entry.push(name);
+      if (flag) entry.push(flag);
       return entry;
     });
   return {
@@ -637,7 +689,8 @@ export async function decodeShareRoute(hash) {
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
       if (!inTargetBbox({ lat, lon })) return null;
       const wp = { lat, lon, name: typeof name === "string" ? name.slice(0, 80) : "" };
-      if (manual) wp.manual = true;
+      if (manual === 1) wp.manual = true;
+      if (manual === 2) { wp.roadProfile = "car"; wp.roadName = wp.name; }
       waypoints.push(wp);
     }
     return {

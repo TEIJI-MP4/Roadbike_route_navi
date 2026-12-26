@@ -14,7 +14,7 @@
 //   send "Access-Control-Allow-Origin: *".
 
 import { cacheGet, cacheSet } from "./db.js";
-import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute, pointInPolygon } from "./core.js";
+import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute, pointInPolygon, mergeSnapCandidates, routeProfileFor } from "./core.js";
 
 export const netStats = { requests: 0, bytes: 0, cacheHits: 0 };
 
@@ -119,44 +119,74 @@ export async function prefectureOf(point) {
   return pref;
 }
 
-// ---- Snap a point to the nearest rideable road (OSRM nearest) ----
-// Waypoint pins must always sit on a road a bicycle can use. The caller
-// decides how far is too far; this returns the snapped point + distance.
-export async function snapToRoad(point) {
-  const key = `snap:${coordKey(point)}`;
-  const cached = await cacheGet(key);
-  if (cached) { netStats.cacheHits += 1; return { ...cached, fromCache: true }; }
+// ---- Snap candidates (OSRM nearest, bike + car profiles) ----
+// The bicycle profile excludes trunk roads (国道248号など highway=trunk),
+// so a tap on 国道248号 used to snap to a side street. Candidates therefore
+// come from BOTH profiles and are merged in core.js; the UI asks which
+// road when two distinct roads are close to the tap. Expressway candidates
+// from the car profile are dropped there. Both requests are tiny and the
+// merged result is cached for 30 days.
+async function nearestCandidates(point, profile) {
   const url =
-    `https://routing.openstreetmap.de/routed-bike/nearest/v1/driving/${point.lon.toFixed(6)},${point.lat.toFixed(6)}?number=1`;
-  const data = await fetchJson(url, { service: "osrm", minGapMs: 300, timeoutMs: 8000 });
-  const wp = data.waypoints?.[0];
-  if (data.code !== "Ok" || !wp?.location) throw new Error("近くに自転車で走れる道が見つかりませんでした");
-  const [lon, lat] = wp.location;
-  const result = { lat, lon, distance: wp.distance ?? haversine(point, { lat, lon }), name: wp.name || "" };
-  await cacheSet(key, result, 30 * DAY);
-  return { ...result, fromCache: false };
+    `https://routing.openstreetmap.de/routed-${profile}/nearest/v1/driving/` +
+    `${point.lon.toFixed(6)},${point.lat.toFixed(6)}?number=5`;
+  const data = await fetchJson(url, { service: `osrm-${profile}`, minGapMs: 300, timeoutMs: 8000 });
+  if (data.code !== "Ok") return [];
+  return (data.waypoints || [])
+    .filter((wp) => wp?.location)
+    .map((wp) => {
+      const [lon, lat] = wp.location;
+      return { lat, lon, distance: wp.distance ?? haversine(point, { lat, lon }), name: wp.name || "" };
+    });
 }
 
-// ---- Bicycle routing (FOSSGIS OSRM): ALL waypoints in ONE request ----
-// The old per-segment serial requests (plus a reverse-geocode per waypoint)
-// made a 23-waypoint route take minutes. One request returns every leg;
-// steps get cumulative alongM from parseOsrmRoute. Whole route is cached.
-export async function routeWaypoints(points) {
-  const key = `route2:${simpleHash(points.map((p) => coordKey(p)).join(">"))}`;
+export async function snapCandidates(point) {
+  const key = `snap2:${coordKey(point)}`;
   const cached = await cacheGet(key);
-  if (cached) { netStats.cacheHits += 1; return { ...cached, fromCache: true }; }
+  if (cached) { netStats.cacheHits += 1; return { candidates: cached, fromCache: true }; }
+  const [bike, car] = await Promise.allSettled([
+    nearestCandidates(point, "bike"),
+    nearestCandidates(point, "car"),
+  ]);
+  const candidates = mergeSnapCandidates(
+    bike.status === "fulfilled" ? bike.value : [],
+    car.status === "fulfilled" ? car.value : [],
+  );
+  if (!candidates.length) throw new Error("近くに道が見つかりませんでした");
+  await cacheSet(key, candidates, 30 * DAY);
+  return { candidates, fromCache: false };
+}
+
+// Nearest candidate only (search results / current location, where asking
+// "which road?" would be noise).
+export async function snapToRoad(point) {
+  const { candidates, fromCache } = await snapCandidates(point);
+  return { ...candidates[0], fromCache };
+}
+
+// ---- Routing (FOSSGIS OSRM): ALL waypoints in ONE request ----
+// Profile choice: bicycle normally; car when a pin sits on a trunk /
+// national road, because the bicycle profile cannot route on trunk roads
+// at all (verified: 瀬戸→多治見 bike 13.3km detour vs car 11.3km straight
+// along 国道248号). Car-profile legs can include one-way detours, so they
+// are used only for those segments. Whole route is cached per profile.
+export async function routeWaypoints(points) {
+  const profile = routeProfileFor(points);
+  const key = `route3:${profile}:${simpleHash(points.map((p) => coordKey(p)).join(">"))}`;
+  const cached = await cacheGet(key);
+  if (cached) { netStats.cacheHits += 1; return { ...cached, profile, fromCache: true }; }
   const coords = points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
   const url =
-    `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coords}` +
+    `https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${coords}` +
     "?overview=full&geometries=geojson&steps=true&annotations=false";
-  const data = await fetchJson(url, { service: "osrm", minGapMs: 300, timeoutMs: 20000 });
+  const data = await fetchJson(url, { service: `osrm-${profile}`, minGapMs: 300, timeoutMs: 20000 });
   if (data.code !== "Ok" || !data.routes?.length) {
     throw new Error("ルートが見つかりませんでした。経由地の位置を少しずらして再試行してください");
   }
   const result = parseOsrmRoute(data.routes[0]);
   if (result.geometry.length < 2) throw new Error("ルートが見つかりませんでした");
   await cacheSet(key, result, 30 * DAY);
-  return { ...result, fromCache: false };
+  return { ...result, profile, fromCache: false };
 }
 
 // ---- Convenience stores / toilets (Overpass) ----

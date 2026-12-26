@@ -571,3 +571,13 @@ body.nav-active .manual-mode-banner { display: none; }
   background: var(--sky-pale); color: var(--ink);
 }
 .modal-sheet textarea:focus { border-color: var(--sky); box-shadow: 0 0 0 3px rgba(41,182,232,.2); }
+
+/* v15: road candidate picker + chosen-road badge */
+.snap-candidate-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.snap-candidate { display: flex; text-align: left; width: 100%; padding: 12px 14px; }
+.snap-candidate .sub { display: block; }
+.road-badge {
+  display: inline-block; padding: 0 7px; border-radius: 999px;
+  background: #e3f2fd; color: #1565c0; font-size: 11px; font-weight: 700;
+  vertical-align: 1px;
+}
