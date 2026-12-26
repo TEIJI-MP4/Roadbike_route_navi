@@ -317,6 +317,7 @@ export function parseOsrmRoute(route) {
         type: step.maneuver?.type || "",
         modifier: step.maneuver?.modifier || "",
         name: step.name || "",
+        ref: step.ref || "",
         distance: step.distance || 0,
         alongM,
       });
@@ -341,4 +342,69 @@ export function turnArrow(modifier, type) {
     case "uturn": return "↩";
     default: return "⬆";
   }
+}
+
+// ---- Road-number shields (国道 / 県道) along a route ----
+// OSRM steps carry the OSM "ref" of the road being travelled (e.g. "248",
+// "15; 61"). We place shield markers at intervals along the geometry so
+// route numbers are visible "ところどころ" like on Google Maps, without
+// any extra network request.
+const NATIONAL_ROUTE_REFS = new Set([
+  "1","19","21","22","23","41","42","151","153","155","156","157","158",
+  "247","248","256","257","258","259","303","363","365","417","418","419",
+  "473","475","476","477",
+]);
+
+export function classifyRoadRef(ref, name = "") {
+  const r = String(ref || "").trim();
+  if (/^E\d/i.test(r)) return "expressway";
+  if (name.includes("国道")) return "national";
+  if (name.includes("県道")) return "prefectural";
+  if (name.includes("市道") || name.includes("町道") || name.includes("村道")) return "city";
+  if (NATIONAL_ROUTE_REFS.has(r) && (!name || name.includes("号"))) return "national";
+  return "prefectural";
+}
+
+function pointAtDistance(geometry, cum, targetM) {
+  if (!geometry.length) return null;
+  if (targetM <= 0) return geometry[0];
+  const total = cum[cum.length - 1];
+  if (targetM >= total) return geometry[geometry.length - 1];
+  let lo = 0, hi = cum.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < targetM) lo = mid + 1; else hi = mid; }
+  const i = Math.max(1, lo);
+  const seg = cum[i] - cum[i - 1] || 1;
+  const t = (targetM - cum[i - 1]) / seg;
+  return {
+    lat: geometry[i - 1].lat + (geometry[i].lat - geometry[i - 1].lat) * t,
+    lon: geometry[i - 1].lon + (geometry[i].lon - geometry[i - 1].lon) * t,
+  };
+}
+
+// Returns [{lat, lon, ref, label, kind, name, alongM}] spaced along the route.
+export function roadShields(steps, geometry, spacingM = 2000) {
+  if (!steps?.length || !geometry || geometry.length < 2) return [];
+  const cum = [0];
+  for (let i = 1; i < geometry.length; i++) cum.push(cum[i - 1] + haversine(geometry[i - 1], geometry[i]));
+  const out = [];
+  let lastAlong = -Infinity, lastLabel = "";
+  for (const step of steps) {
+    const refs = String(step.ref || "").split(";").map((x) => x.trim()).filter(Boolean);
+    if (!refs.length || !(step.distance > 0)) continue;
+    const label = refs.join("・");
+    const kind = classifyRoadRef(refs[0], step.name || "");
+    const start = step.alongM || 0;
+    const end = start + step.distance;
+    // First shield shortly after entering this road, then every spacingM.
+    let pos = start + Math.min(250, step.distance / 2);
+    if (label === lastLabel) pos = Math.max(pos, lastAlong + spacingM);
+    else if (pos - lastAlong < 500) pos = lastAlong + 500;
+    while (pos < end && out.length < 60) {
+      const pt = pointAtDistance(geometry, cum, pos);
+      if (pt) out.push({ lat: pt.lat, lon: pt.lon, ref: refs[0], label, kind, name: step.name || "", alongM: Math.round(pos) });
+      lastAlong = pos; lastLabel = label;
+      pos += spacingM;
+    }
+  }
+  return out;
 }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b6e4f">
+<meta name="theme-color" content="#ffffff">
 <meta name="description" content="岐阜県・愛知県専用のロードバイク ルート作成・ナビ。データ消費を抑えるブラウザアプリ。">
 <title>ロードバイク ルート・ナビ（岐阜・愛知）</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -16,7 +16,7 @@
 </head>
 <body>
 <header class="app-header">
-  <h1>🚲 ロードバイク ルート・ナビ</h1>
+  <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
@@ -27,10 +27,18 @@
     <span id="turn-arrow" class="turn-arrow">⬆</span>
     <span class="turn-main"><span id="turn-distance"></span><span id="turn-text">直進</span></span>
   </div>
+  <div class="map-fabs">
+    <button id="locate-btn" class="map-fab" aria-label="現在地へ移動" title="現在地へ移動">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#5f6368" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0-6 1.2 3.2A7 7 0 0 1 18.8 11L22 12l-3.2 1.2A7 7 0 0 1 13.2 18.8L12 22l-1.2-3.2A7 7 0 0 1 5.2 13L2 12l3.2-1.2A7 7 0 0 1 10.8 5.2L12 2z"/></svg>
+    </button>
+    <button id="map-fullscreen-btn" class="map-fab" aria-label="地図を全画面表示" title="地図を全画面表示">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#5f6368" d="M4 9V4h5L7.5 5.5 10 8 8 10 5.5 7.5 4 9zm11-5h5v5l-1.5-1.5L16 10l-2-2 2.5-2.5L15 4zM8 14l2 2-2.5 2.5L9 20H4v-5l1.5 1.5L8 14zm8 0 2.5 2.5L20 15v5h-5l1.5-1.5L14 16l2-2z"/></svg>
+    </button>
+  </div>
   <div id="fs-overlay" class="fs-overlay hidden">
     <div class="fs-row">
-      <button class="btn toggle active" data-mode-btn="waypoint">📍 経由地</button>
-      <button class="btn toggle" data-mode-btn="check">🚶 歩道チェック</button>
+      <button class="btn toggle active" data-mode-btn="waypoint">経由地</button>
+      <button class="btn toggle" data-mode-btn="check">歩道チェック</button>
       <button id="fs-exit" class="btn">✕ 全画面を終了</button>
     </div>
     <div class="fs-row">
@@ -52,18 +60,19 @@
 <main>
   <!-- ===== Route editor ===== -->
   <section id="tab-route" class="panel active">
-    <div class="search-row">
+    <div class="search-bar">
+      <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#5f6368" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
       <input id="search-input" type="search" placeholder="場所を検索（例: 岐阜駅、名古屋城）" autocomplete="off">
       <button id="search-btn" class="btn primary">検索</button>
     </div>
     <ul id="search-results" class="list"></ul>
 
     <div class="toolbar">
-      <button id="mode-waypoint" class="btn toggle active">📍 経由地</button>
-      <button id="mode-check" class="btn toggle">🚶 歩道チェック</button>
+      <button id="mode-waypoint" class="btn toggle active">経由地</button>
+      <button id="mode-check" class="btn toggle">歩道チェック</button>
       <button id="add-current" class="btn">現在地を追加</button>
       <button id="undo-btn" class="btn">↩ 戻す</button>
-      <button id="fullscreen-btn" class="btn">⛶ 地図を全画面</button>
+      <button id="fullscreen-btn" class="btn">地図を全画面</button>
     </div>
     <div class="toolbar">
       <label class="inline-label">つなぎ方
@@ -95,9 +104,11 @@
       <div><span class="stat-label">標高範囲</span><span id="stat-ele-range" class="stat-value">--</span></div>
     </div>
     <canvas id="elevation-chart" class="chart hidden" height="120"></canvas>
+    <p id="elevation-error" class="error-note hidden" role="alert"></p>
     <div class="toolbar">
-      <button id="elevation-btn" class="btn">⛰ 標高を取得</button>
-      <button id="poi-btn" class="btn">🏪 コンビニ・トイレを表示</button>
+      <button id="save-route-open-btn" class="btn primary">名前を付けて保存</button>
+      <button id="elevation-btn" class="btn">標高を取得</button>
+      <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
     <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。道から離れた場所をタップすると追加されません。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
@@ -107,15 +118,15 @@
     <div id="poi-section" class="hidden">
       <h2>ルート沿い（約600m以内）</h2>
       <div class="toolbar">
-        <label><input type="checkbox" id="show-convenience" checked> 🏪 コンビニ</label>
-        <label><input type="checkbox" id="show-toilets" checked> 🚻 トイレ</label>
+        <label><input type="checkbox" id="show-convenience" checked> コンビニ</label>
+        <label><input type="checkbox" id="show-toilets" checked> トイレ</label>
       </div>
       <ul id="poi-list" class="list"></ul>
       <p class="note">OpenStreetMapの登録データです。実際のお店・トイレがすべて載っているとは限りません。営業時間や利用可否は現地で確認してください。</p>
     </div>
 
     <h2>歩道チェック</h2>
-    <p class="note">「🚶 歩道チェック」モードで地図をタップすると確認地点を追加できます。ストリートビューで「普通自転車歩道通行可」の標識などを確認して記録してください。自転車は車道が原則で、歩道は標識等で認められた場合などの例外です。</p>
+    <p class="note">「歩道チェック」モードで地図をタップすると確認地点を追加できます。ストリートビューで「普通自転車歩道通行可」の標識などを確認して記録してください。自転車は車道が原則で、歩道は標識等で認められた場合などの例外です。</p>
     <ul id="check-list" class="list"></ul>
 
     <h2>ルートの保存</h2>
@@ -191,9 +202,22 @@
       <li>出発前にWi-Fiでルート作成と周辺表示を済ませておくと、走行中の通信をほぼゼロにできます。</li>
     </ul>
     <h2>出典</h2>
-    <p class="note">地図・場所・施設データ: © OpenStreetMap contributors（ODbL）。ルート計算: FOSSGIS OSRM。標高: OpenTopoData（SRTM）。ストリートビュー: Googleマップへのリンク。</p>
+    <p class="note">地図タイル: CARTO Voyager（© OpenStreetMap contributors（ODbL）© CARTO）。場所・施設データ: OpenStreetMap。ルート計算・道路番号: FOSSGIS OSRM。標高: Open-Meteo（Copernicus DEM）、予備にOpen-Elevation。ストリートビュー: Googleマップへのリンク。</p>
   </section>
 </main>
+
+<div id="save-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="save-modal-title">
+  <div class="modal-sheet">
+    <h2 id="save-modal-title">ルートに名前を付けて保存</h2>
+    <p id="save-modal-summary" class="note"></p>
+    <input id="save-modal-name" type="text" placeholder="ルート名（例: 内津峠ヒルクライム）" autocomplete="off">
+    <div class="toolbar">
+      <button id="save-modal-cancel" class="btn">キャンセル</button>
+      <button id="save-modal-confirm" class="btn primary big">保存する</button>
+    </div>
+    <p class="note">保存先はこの端末の中だけです。保存したルートは下の一覧から開けます。</p>
+  </div>
+</div>
 
 <div id="toast" class="toast hidden" role="status"></div>
 

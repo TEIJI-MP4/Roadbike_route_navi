@@ -1,7 +1,7 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v2";
-const TILE_CACHE = "tiles-v1";
+const SHELL_CACHE = "shell-v3";
+const TILE_CACHE = "tiles-v2";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
@@ -50,7 +50,7 @@ self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return; // API POSTs (Overpass) go to network; app caches results in IndexedDB.
 
   // Map tiles: cache-first, only tiles the user actually viewed.
-  if (url.hostname === "tile.openstreetmap.org") {
+  if (url.hostname.endsWith(".basemaps.cartocdn.com") || url.hostname === "tile.openstreetmap.org") {
     event.respondWith(
       caches.open(TILE_CACHE).then(async (cache) => {
         const hit = await cache.match(event.request);

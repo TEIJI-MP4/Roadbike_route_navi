@@ -4,7 +4,7 @@ import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrow, estimateDurationS, compassLabel, snapThresholdM,
+  turnLabel, turnArrow, estimateDurationS, compassLabel, snapThresholdM, roadShields,
 } from "./core.js";
 import { db, newId, getSetting, setSetting } from "./db.js";
 import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js";
@@ -94,30 +94,62 @@ const map = L.map("map", {
   maxBounds: [[TARGET_BBOX.minLat - 0.15, TARGET_BBOX.minLon - 0.15], [TARGET_BBOX.maxLat + 0.15, TARGET_BBOX.maxLon + 0.15]],
   zoomControl: true,
 });
-const tileLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 18,
+const tileLayer = L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", {
+  subdomains: "abcd",
+  maxZoom: 19,
   detectRetina: false, // retina tiles double data use; keep off
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
 }).addTo(map);
+map.zoomControl.setPosition("bottomright");
 
-const routeLine = L.polyline([], { color: "#0b6e4f", weight: 5, opacity: 0.9 }).addTo(map);
-const trackLine = L.polyline([], { color: "#1d7fd1", weight: 4, opacity: 0.85 }).addTo(map);
+const routeCasing = L.polyline([], { color: "#ffffff", weight: 9, opacity: 0.95 }).addTo(map);
+const routeLine = L.polyline([], { color: "#1a73e8", weight: 5, opacity: 0.95 }).addTo(map);
+const trackCasing = L.polyline([], { color: "#ffffff", weight: 8, opacity: 0.9 }).addTo(map);
+const trackLine = L.polyline([], { color: "#1a73e8", weight: 4, opacity: 0.9 }).addTo(map);
+const shieldLayer = L.layerGroup().addTo(map);
 const waypointLayer = L.layerGroup().addTo(map);
 const poiLayer = L.layerGroup().addTo(map);
 const checkLayer = L.layerGroup().addTo(map);
 let currentMarker = null;
 
 function drawRouteLine() {
-  routeLine.setLatLngs(state.geometry.map((p) => [p.lat, p.lon]));
+  const latlngs = state.geometry.map((p) => [p.lat, p.lon]);
+  routeCasing.setLatLngs(latlngs);
+  routeLine.setLatLngs(latlngs);
+  renderRoadShields();
+}
+
+// 国道・県道の番号標識をルート上のところどころに表示する。
+// 番号はOSRMのstep.ref由来なので追加通信なし。国道=青い標識、
+// 県道=白い六角風標識、高速=E番号の緑標識。
+function renderRoadShields() {
+  shieldLayer.clearLayers();
+  for (const sh of roadShields(state.steps, state.geometry)) {
+    const title = sh.kind === "national" ? `国道${sh.label}号`
+      : sh.kind === "expressway" ? sh.label : `県道${sh.label}号`;
+    L.marker([sh.lat, sh.lon], {
+      interactive: true,
+      keyboard: false,
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="road-shield ${sh.kind}" title="${esc(title)}${sh.name ? " " + esc(sh.name) : ""}">${esc(sh.label)}</div>`,
+        iconSize: [34, 22], iconAnchor: [17, 11],
+      }),
+    }).addTo(shieldLayer).bindPopup(`<strong>${esc(title)}</strong>${sh.name ? `<br>${esc(sh.name)}` : ""}`);
+  }
 }
 
 function renderWaypoints() {
   waypointLayer.clearLayers();
   state.waypoints.forEach((wp, i) => {
-    const cls = i === 0 ? "wp-icon start" : i === state.waypoints.length - 1 && i > 0 ? "wp-icon goal" : "wp-icon";
+    const cls = i === 0 ? "gpin start" : i === state.waypoints.length - 1 && i > 0 ? "gpin goal" : "gpin";
     const marker = L.marker([wp.lat, wp.lon], {
       draggable: true,
-      icon: L.divIcon({ className: "", html: `<div class="${cls}">${i + 1}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
+      icon: L.divIcon({
+        className: "",
+        html: `<div class="${cls}"><svg viewBox="0 0 24 32" width="30" height="40" aria-hidden="true"><path d="M12 0C5.9 0 1 4.9 1 11c0 7.6 9.4 19.4 9.8 19.9a1.6 1.6 0 0 0 2.4 0C13.6 30.4 23 18.6 23 11 23 4.9 18.1 0 12 0z"/></svg><span>${i + 1}</span></div>`,
+        iconSize: [30, 40], iconAnchor: [15, 38],
+      }),
     }).addTo(waypointLayer);
     marker.on("dragstart", () => snapshot());
     marker.on("dragend", async () => {
@@ -256,6 +288,23 @@ function setMapFullscreen(on) {
   setTimeout(() => map.invalidateSize(), 350);
 }
 $("fullscreen-btn").addEventListener("click", () => setMapFullscreen(true));
+$("map-fullscreen-btn").addEventListener("click", () => setMapFullscreen(!state.fullscreen));
+$("locate-btn").addEventListener("click", () => {
+  if (currentMarker) {
+    map.setView(currentMarker.getLatLng(), Math.max(map.getZoom(), 15));
+    return;
+  }
+  if (!navigator.geolocation) { toast("このブラウザでは位置情報が使えません"); return; }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const p = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+      onPosition(pos);
+      map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
+    },
+    () => toast("現在地を取得できませんでした。位置情報の許可を確認してください"),
+    { enableHighAccuracy: true, timeout: 10000 }
+  );
+});
 $("fs-exit").addEventListener("click", () => setMapFullscreen(false));
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && state.fullscreen) setMapFullscreen(false);
@@ -374,15 +423,7 @@ async function doCalc() {
     map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
 
     setLabel("標高取得中…");
-    try {
-      const { profile } = await fetchElevation(state.geometry);
-      state.elevationProfile = profile;
-      renderRouteStats();
-      drawElevationChart(profile);
-    } catch (err) {
-      console.error(err);
-      toast("標高は取得できませんでした（ルートは表示しています）");
-    }
+    await loadElevation();
   });
 }
 $("calc-btn").addEventListener("click", doCalc);
@@ -414,15 +455,36 @@ function buildStraightSteps(waypoints) {
 }
 
 // ---------------- Elevation ----------------
-$("elevation-btn").addEventListener("click", async () => {
-  if (state.geometry.length < 2) { toast("先にルート計算をしてください"); return; }
-  await withBusy($("elevation-btn"), "取得中…", async () => {
+// Runs automatically right after route calculation; on failure the reason
+// stays visible under the stats card and the button becomes a retry.
+async function loadElevation() {
+  const errBox = $("elevation-error");
+  try {
     const { profile, fromCache } = await fetchElevation(state.geometry);
     state.elevationProfile = profile;
+    errBox.classList.add("hidden");
+    errBox.textContent = "";
+    $("elevation-btn").textContent = "標高を取得";
     renderRouteStats();
     drawElevationChart(profile);
     if (fromCache) toast("保存済みの標高を表示しました（通信なし）");
-  });
+    return true;
+  } catch (err) {
+    console.error(err);
+    state.elevationProfile = null;
+    renderRouteStats();
+    errBox.textContent = err.message || "標高を取得できませんでした";
+    errBox.classList.remove("hidden");
+    $("elevation-btn").textContent = "標高を再取得";
+    toast("標高は取得できませんでした（ルートは表示しています）");
+    return false;
+  } finally {
+    updateNetIndicator();
+  }
+}
+$("elevation-btn").addEventListener("click", async () => {
+  if (state.geometry.length < 2) { toast("先にルート計算をしてください"); return; }
+  await withBusy($("elevation-btn"), "取得中…", loadElevation);
 });
 
 function drawElevationChart(profile) {
@@ -448,19 +510,25 @@ function drawElevationChart(profile) {
     const y = height - pad - ((p.ele - min) / Math.max(1, max - min)) * (height - pad * 2);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
-  ctx.strokeStyle = "#0b6e4f";
+  ctx.strokeStyle = "#1a73e8";
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.lineTo(width - pad, height - pad);
   ctx.lineTo(pad, height - pad);
   ctx.closePath();
-  ctx.fillStyle = "rgba(11,110,79,.15)";
+  ctx.fillStyle = "rgba(26,115,232,.15)";
   ctx.fill();
   ctx.fillStyle = "#5c6a63";
   ctx.font = "11px sans-serif";
   ctx.fillText(`${Math.round(max)}m`, pad + 2, 14);
   ctx.fillText(`${Math.round(min)}m`, pad + 2, height - 4);
   ctx.fillText(formatDistance(maxDist), width - 58, height - 4);
+}
+
+const SVG_STORE = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M4 4h16l-1.2 5.2a3.4 3.4 0 0 1-3.3 2.6c-.9 0-1.7-.35-2.3-.95a3.4 3.4 0 0 1-4.4 0 3.4 3.4 0 0 1-2.3.95A3.4 3.4 0 0 1 3.2 9.2L4 4zm1 9.6V20h14v-6.4a4.6 4.6 0 0 1-2.5.7c-1.2 0-2.3-.45-3.1-1.2a4.6 4.6 0 0 1-6.3 0A4.6 4.6 0 0 1 5 13.6z"/></svg>';
+const SVG_WC = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#fff" d="M7 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm10 0a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM5.2 8h3.6v6H7.6v7H5.9v-7H4.7V8h.5zm8.3 0h3l1.8 6h-1.9l-.4-1.6h-2l-.4 1.6h-1.9l1.8-6zm1.5 3-0.6-2.2L13.8 11H15z"/></svg>';
+function poiIconHtml(kind) {
+  return `<div class="poi-icon ${kind}">${kind === "convenience" ? SVG_STORE : SVG_WC}</div>`;
 }
 
 // ---------------- POIs ----------------
@@ -484,13 +552,13 @@ function renderPois() {
   const visible = state.pois.filter((p) => (p.kind === "convenience" ? showConv : showToi));
   for (const poi of visible) {
     L.marker([poi.lat, poi.lon], {
-      icon: L.divIcon({ className: "", html: `<div class="poi-icon">${poi.kind === "convenience" ? "🏪" : "🚻"}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }),
+      icon: L.divIcon({ className: "", html: poiIconHtml(poi.kind), iconSize: [28, 28], iconAnchor: [14, 14] }),
     }).addTo(poiLayer).bindPopup(`<strong>${esc(poi.name)}</strong><br>スタートから約${formatDistance(poi.alongM)}／ルートから約${poi.fromRouteM}m${poi.openingHours ? `<br>営業: ${esc(poi.openingHours)}` : ""}`);
   }
   $("poi-list").innerHTML = visible.length
     ? visible.map((poi) => `
       <li><div class="row">
-        <span>${poi.kind === "convenience" ? "🏪" : "🚻"}</span>
+        <span class="poi-list-icon">${poiIconHtml(poi.kind)}</span>
         <span class="grow"><strong>${esc(poi.name)}</strong>
           <span class="sub">スタートから約${formatDistance(poi.alongM)}・ルートから約${poi.fromRouteM}m${poi.openingHours ? `・${esc(poi.openingHours)}` : ""}</span></span>
         <button class="btn small-btn" data-focus-poi="${poi.id}">地図</button>
@@ -511,8 +579,8 @@ function renderChecks() {
     L.marker([check.lat, check.lon], {
       icon: L.divIcon({
         className: "",
-        html: `<div class="check-icon ${check.status === "ok" ? "ok" : check.status === "ng" ? "ng" : ""}">🚶</div>`,
-        iconSize: [24, 24], iconAnchor: [12, 12],
+        html: `<div class="check-icon ${check.status === "ok" ? "ok" : check.status === "ng" ? "ng" : ""}"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="#fff" d="M13.5 3a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9.8 21l1.7-4.6-1.6-1.3-.5 3.1H7.2l.8-5.2 3.4-3.2 2.5 1.4 2.2.5-.4 2-2.9-.7-1.5-.9 1.6 2.2 2.3 1.8L13.6 21H9.8z"/></svg></div>`,
+        iconSize: [26, 26], iconAnchor: [13, 13],
       }),
     }).addTo(checkLayer).bindPopup(`歩道: ${STATUS_LABEL[check.status]}${check.memo ? `<br>${esc(check.memo)}` : ""}`);
   }
@@ -565,7 +633,7 @@ async function renderSavedRoutes() {
     ? routes.map((r) => `
       <li><div class="row">
         <span class="grow"><strong>${esc(r.name)}</strong>
-          <span class="sub">${formatDistance(r.distanceM || 0)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・${(r.savedAt || "").slice(0, 10)}</span></span>
+          <span class="sub">${formatDistance(r.distanceM || 0)}${routeGainText(r)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・保存日 ${(r.savedAt || "").slice(0, 10)}</span></span>
         <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
         <button class="btn small-btn" data-gpx-route="${r.id}">GPX</button>
         <button class="btn small-btn danger" data-delete-route="${r.id}">削除</button>
@@ -603,20 +671,64 @@ async function renderSavedRoutes() {
   }));
 }
 
-$("save-route-btn").addEventListener("click", async () => {
-  if (state.waypoints.length < 2) { toast("経由地を2つ以上置いてください"); return; }
-  const name = $("route-name").value.trim() || `ルート ${new Date().toLocaleDateString("ja-JP")}`;
+function routeGainText(r) {
+  const gain = r.gainM ?? (r.elevationProfile
+    ? Math.round(elevationGainLoss(r.elevationProfile.map((p) => p.ele)).gain) : null);
+  return gain === null || gain === undefined ? "" : `・獲得標高 ${gain} m`;
+}
+
+function suggestedRouteName() {
+  const names = state.waypoints.map((w) => (w.name || "").trim()).filter(Boolean);
+  const date = new Date().toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  if (names.length >= 2) return `${names[0]} → ${names[names.length - 1]}`;
+  if (names.length === 1) return `${names[0]} ルート（${date}）`;
+  return `ルート ${date}`;
+}
+
+function openSaveModal() {
+  if (state.geometry.length < 2) {
+    toast("先に「ルート計算」を押してルートを作ってください");
+    return;
+  }
+  const gain = state.elevationProfile
+    ? `・獲得標高 ${Math.round(elevationGainLoss(state.elevationProfile.map((p) => p.ele)).gain)} m` : "";
+  $("save-modal-summary").textContent =
+    `${formatDistance(state.distanceM)}${gain}・経由地${state.waypoints.length}点`;
+  const input = $("save-modal-name");
+  input.value = $("route-name").value.trim() || state.routeName || suggestedRouteName();
+  $("save-modal").classList.remove("hidden");
+  setTimeout(() => { input.focus(); input.select(); }, 60);
+}
+function closeSaveModal() { $("save-modal").classList.add("hidden"); }
+
+async function saveCurrentRoute(name) {
+  const gainM = state.elevationProfile
+    ? Math.round(elevationGainLoss(state.elevationProfile.map((p) => p.ele)).gain) : null;
   await db.put("routes", {
     id: newId("route"), name,
     waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
-    distanceM: state.distanceM, durationS: state.durationS,
+    distanceM: state.distanceM, durationS: state.durationS, gainM,
     elevationProfile: state.elevationProfile, style: $("route-style").value,
     avgSpeedKmh: state.avgSpeedKmh,
     savedAt: new Date().toISOString(),
   });
   state.routeName = name;
+  $("route-name").value = name;
   renderSavedRoutes();
   toast(`「${name}」を端末に保存しました`);
+}
+
+$("save-route-open-btn").addEventListener("click", openSaveModal);
+$("save-route-btn").addEventListener("click", openSaveModal);
+$("save-modal-cancel").addEventListener("click", closeSaveModal);
+$("save-modal").addEventListener("click", (e) => { if (e.target === e.currentTarget) closeSaveModal(); });
+$("save-modal-confirm").addEventListener("click", async () => {
+  const name = $("save-modal-name").value.trim() || suggestedRouteName();
+  closeSaveModal();
+  await saveCurrentRoute(name);
+});
+$("save-modal-name").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") $("save-modal-confirm").click();
 });
 
 $("export-gpx-btn").addEventListener("click", () => {
@@ -699,7 +811,10 @@ function onPosition(pos) {
   const accuracy = pos.coords.accuracy ?? 999;
 
   if (!currentMarker) {
-    currentMarker = L.circleMarker([point.lat, point.lon], { radius: 8, color: "#1d7fd1", fillColor: "#1d7fd1", fillOpacity: 0.9 }).addTo(map);
+    currentMarker = L.marker([point.lat, point.lon], {
+      interactive: false, keyboard: false, zIndexOffset: 1000,
+      icon: L.divIcon({ className: "", html: '<div class="current-dot"><span class="current-pulse"></span></div>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+    }).addTo(map);
   } else {
     currentMarker.setLatLng([point.lat, point.lon]);
   }
@@ -743,6 +858,7 @@ function onPosition(pos) {
       nav.headingDeg = bearing(lastTrack, point);
     }
     nav.track.push(trackPoint);
+    trackCasing.setLatLngs(nav.track.map((p) => [p.lat, p.lon]));
     trackLine.setLatLngs(nav.track.map((p) => [p.lat, p.lon]));
     const eles = nav.track.map((p) => p.ele).filter((v) => typeof v === "number");
     nav.gainM = eles.length >= 2 ? elevationGainLoss(eles, 5).gain : null;
@@ -778,6 +894,7 @@ $("nav-start").addEventListener("click", () => {
   document.body.classList.add("nav-active");
   window.scrollTo(0, 0);
   setTimeout(() => map.invalidateSize(), 60);
+  trackCasing.setLatLngs([]);
   trackLine.setLatLngs([]);
   $("off-route").classList.add("hidden");
   nav.watchId = navigator.geolocation.watchPosition(onPosition, (err) => {

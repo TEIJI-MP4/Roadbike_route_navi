@@ -6,9 +6,12 @@
 //   non-commercial use, ~1 req/sec. For a public App Store release, move to a
 //   self-hosted or commercial routing endpoint (see README).
 // - Convenience stores / toilets: Overpass API (OpenStreetMap data).
-// - Elevation: OpenTopoData public API (SRTM 90m), 100 locations/request.
-//   (Open-Meteo elevation was tried first but its shared-IP daily limit was
-//   already exhausted during development, so OpenTopoData is the default.)
+// - Elevation: Open-Meteo elevation API (Copernicus DEM, 100 locations/req),
+//   falling back to Open-Elevation. NOTE: OpenTopoData was used before but
+//   its responses carry no Access-Control-Allow-Origin header, so browsers
+//   block reading them (CORS) even though the API itself returns 200 — that
+//   was why elevation never arrived in the published app. Both APIs below
+//   send "Access-Control-Allow-Origin: *".
 
 import { cacheGet, cacheSet } from "./db.js";
 import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute } from "./core.js";
@@ -139,7 +142,7 @@ export async function snapToRoad(point) {
 // made a 23-waypoint route take minutes. One request returns every leg;
 // steps get cumulative alongM from parseOsrmRoute. Whole route is cached.
 export async function routeWaypoints(points) {
-  const key = `route:${simpleHash(points.map((p) => coordKey(p)).join(">"))}`;
+  const key = `route2:${simpleHash(points.map((p) => coordKey(p)).join(">"))}`;
   const cached = await cacheGet(key);
   if (cached) { netStats.cacheHits += 1; return { ...cached, fromCache: true }; }
   const coords = points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
@@ -211,22 +214,57 @@ export async function fetchPois(routePoints, { radiusM = 600 } = {}) {
   return { pois, fromCache: false };
 }
 
-// ---- Elevation profile (OpenTopoData SRTM90m), max 100 points/request ----
+// ---- Elevation profile ----
+// Primary: Open-Meteo (CORS-enabled, 100 points in one GET).
+// Fallback: Open-Elevation (CORS-enabled, chunked by 50).
+// Failures are never cached, and the thrown message names both sources so
+// the UI can show a readable reason with a retry button.
+async function elevationFromOpenMeteo(samples) {
+  const lat = samples.map((s) => s.lat.toFixed(5)).join(",");
+  const lon = samples.map((s) => s.lon.toFixed(5)).join(",");
+  const url = `https://api.open-meteo.com/v1/elevation?latitude=${lat}&longitude=${lon}`;
+  const data = await fetchJson(url, { service: "openmeteo", minGapMs: 300, timeoutMs: 15000 });
+  if (!Array.isArray(data.elevation)) throw new Error("標高データの形式が想定と違いました");
+  return data.elevation.map((v) => (typeof v === "number" && Number.isFinite(v) ? v : null));
+}
+
+async function elevationFromOpenElevation(samples) {
+  const out = [];
+  for (let i = 0; i < samples.length; i += 50) {
+    const chunk = samples.slice(i, i + 50);
+    const locations = chunk.map((s) => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`).join("|");
+    const url = `https://api.open-elevation.com/api/v1/lookup?locations=${encodeURIComponent(locations)}`;
+    const data = await fetchJson(url, { service: "openelevation", minGapMs: 300, timeoutMs: 20000 });
+    if (!Array.isArray(data.results)) throw new Error("標高データの形式が想定と違いました");
+    for (const r of data.results) out.push(typeof r?.elevation === "number" ? r.elevation : null);
+  }
+  return out;
+}
+
 export async function fetchElevation(routePoints) {
   const samples = sampleAlongPath(routePoints, 100);
-  const key = `ele:${simpleHash(samples.map((s) => coordKey(s, 4)).join("|"))}`;
+  const key = `ele2:${simpleHash(samples.map((s) => coordKey(s, 4)).join("|"))}`;
   const cached = await cacheGet(key);
-  if (cached) { netStats.cacheHits += 1; return { profile: cached, fromCache: true }; }
-  const locations = samples.map((s) => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`).join("|");
-  const url = `https://api.opentopodata.org/v1/srtm90m?locations=${encodeURIComponent(locations)}`;
-  const data = await fetchJson(url, { service: "opentopodata", timeoutMs: 15000 });
-  if (data.status !== "OK" || !Array.isArray(data.results)) throw new Error("標高を取得できませんでした");
-  const profile = samples.map((s, i) => ({
-    lat: s.lat, lon: s.lon, dist: s.dist,
-    ele: typeof data.results[i]?.elevation === "number" ? data.results[i].elevation : null,
-  }));
-  await cacheSet(key, profile, 90 * DAY);
-  return { profile, fromCache: false };
+  if (Array.isArray(cached) && cached.some((p) => typeof p.ele === "number")) {
+    netStats.cacheHits += 1;
+    return { profile: cached, fromCache: true };
+  }
+  const errors = [];
+  for (const [label, fn] of [["Open-Meteo", elevationFromOpenMeteo], ["Open-Elevation", elevationFromOpenElevation]]) {
+    try {
+      const eles = await fn(samples);
+      const valid = eles.filter((v) => typeof v === "number").length;
+      if (eles.length < samples.length || valid < Math.max(2, samples.length * 0.8)) {
+        throw new Error(`標高が${valid}/${samples.length}地点しか取れませんでした`);
+      }
+      const profile = samples.map((s, i) => ({ lat: s.lat, lon: s.lon, dist: s.dist, ele: eles[i] ?? null }));
+      await cacheSet(key, profile, 90 * DAY);
+      return { profile, fromCache: false, source: label };
+    } catch (err) {
+      errors.push(`${label}: ${err.message || "失敗"}`);
+    }
+  }
+  throw new Error(`標高を取得できませんでした（${errors.join("／")}）。電波の良い場所で「標高を再取得」を押してください`);
 }
 
 export function streetViewUrl(point) {
