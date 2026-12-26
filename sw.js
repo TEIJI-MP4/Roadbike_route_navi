@@ -1,0 +1,88 @@
+// Service worker: app-shell caching + bounded cache of map tiles actually viewed.
+// It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
+const SHELL_CACHE = "shell-v1";
+const TILE_CACHE = "tiles-v1";
+const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
+
+const SHELL_FILES = [
+  "./",
+  "./index.html",
+  "./css/styles.css",
+  "./js/app.js",
+  "./js/core.js",
+  "./js/db.js",
+  "./js/api.js",
+  "./manifest.webmanifest",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
+  "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+];
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE)
+      .then((cache) => Promise.allSettled(SHELL_FILES.map((url) => cache.add(url))))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((names) => Promise.all(names.filter((n) => ![SHELL_CACHE, TILE_CACHE].includes(n)).map((n) => caches.delete(n))))
+      .then(() => self.clients.claim())
+  );
+});
+
+async function trimTileCache() {
+  const cache = await caches.open(TILE_CACHE);
+  const keys = await cache.keys();
+  if (keys.length <= TILE_CACHE_MAX) return;
+  // Oldest entries first (insertion order).
+  for (const key of keys.slice(0, keys.length - TILE_CACHE_MAX)) {
+    await cache.delete(key);
+  }
+}
+
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET") return; // API POSTs (Overpass) go to network; app caches results in IndexedDB.
+
+  // Map tiles: cache-first, only tiles the user actually viewed.
+  if (url.hostname === "tile.openstreetmap.org") {
+    event.respondWith(
+      caches.open(TILE_CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const res = await fetch(event.request);
+        if (res.ok || res.type === "opaque") {
+          cache.put(event.request, res.clone()).then(trimTileCache);
+        }
+        return res;
+      })
+    );
+    return;
+  }
+
+  // App shell + Leaflet CDN: cache-first, refresh in background.
+  const isShell = url.origin === self.location.origin || url.hostname === "unpkg.com";
+  if (isShell) {
+    event.respondWith(
+      caches.open(SHELL_CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request, { ignoreSearch: true });
+        const network = fetch(event.request)
+          .then((res) => {
+            if (res.ok || res.type === "opaque") cache.put(event.request, res.clone());
+            return res;
+          })
+          .catch(() => hit);
+        return hit || network;
+      })
+    );
+    return;
+  }
+
+  // Everything else (search / routing / elevation APIs): network only.
+  // The app layer caches those results in IndexedDB with explicit TTLs.
+});

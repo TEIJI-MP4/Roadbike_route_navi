@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b6e4f">
+<meta name="description" content="岐阜県・愛知県専用のロードバイク ルート作成・ナビ。データ消費を抑えるブラウザアプリ。">
+<title>ロードバイク ルート・ナビ（岐阜・愛知）</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="app-header">
+  <h1>🚲 ロードバイク ルート・ナビ</h1>
+  <span class="area-badge">岐阜県・愛知県</span>
+  <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
+</header>
+
+<div id="map" aria-label="地図"></div>
+<div id="map-hint" class="map-hint">地図をタップして経由地を追加</div>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="route" role="tab">ルート作成</button>
+  <button class="tab" data-tab="nav" role="tab">ナビ</button>
+  <button class="tab" data-tab="history" role="tab">履歴</button>
+  <button class="tab" data-tab="settings" role="tab">設定</button>
+</nav>
+
+<main>
+  <!-- ===== Route editor ===== -->
+  <section id="tab-route" class="panel active">
+    <div class="search-row">
+      <input id="search-input" type="search" placeholder="場所を検索（例: 岐阜駅、名古屋城）" autocomplete="off">
+      <button id="search-btn" class="btn primary">検索</button>
+    </div>
+    <ul id="search-results" class="list"></ul>
+
+    <div class="toolbar">
+      <button id="mode-waypoint" class="btn toggle active">📍 経由地</button>
+      <button id="mode-check" class="btn toggle">🚶 歩道チェック</button>
+      <button id="add-current" class="btn">現在地を追加</button>
+      <button id="undo-btn" class="btn">↩ 戻す</button>
+    </div>
+    <div class="toolbar">
+      <label class="inline-label">つなぎ方
+        <select id="route-style">
+          <option value="road" selected>道路に沿う（自転車ルート）</option>
+          <option value="straight">直線でつなぐ（手動）</option>
+        </select>
+      </label>
+      <button id="calc-btn" class="btn primary big">ルート計算</button>
+    </div>
+    <div class="toolbar">
+      <button id="reverse-btn" class="btn">⇄ 逆向き</button>
+      <button id="loop-btn" class="btn">↺ 周回にする</button>
+      <button id="clear-btn" class="btn danger">全消去</button>
+    </div>
+
+    <div id="route-stats" class="stats-card hidden">
+      <div><span class="stat-label">距離</span><span id="stat-distance" class="stat-value">--</span></div>
+      <div><span class="stat-label">目安時間</span><span id="stat-duration" class="stat-value">--</span></div>
+      <div><span class="stat-label">獲得標高</span><span id="stat-gain" class="stat-value">--</span></div>
+      <div><span class="stat-label">標高範囲</span><span id="stat-ele-range" class="stat-value">--</span></div>
+    </div>
+    <canvas id="elevation-chart" class="chart hidden" height="120"></canvas>
+    <div class="toolbar">
+      <button id="elevation-btn" class="btn">⛰ 標高を取得</button>
+      <button id="poi-btn" class="btn">🏪 コンビニ・トイレを表示</button>
+    </div>
+    <p class="note">通信を抑えるため、検索・ルート計算・標高・コンビニ／トイレはボタンを押したときだけ取得し、結果を端末に保存して再利用します。</p>
+
+    <h2>経由地</h2>
+    <ol id="waypoint-list" class="list numbered"></ol>
+
+    <div id="poi-section" class="hidden">
+      <h2>ルート沿い（約600m以内）</h2>
+      <div class="toolbar">
+        <label><input type="checkbox" id="show-convenience" checked> 🏪 コンビニ</label>
+        <label><input type="checkbox" id="show-toilets" checked> 🚻 トイレ</label>
+      </div>
+      <ul id="poi-list" class="list"></ul>
+      <p class="note">OpenStreetMapの登録データです。実際のお店・トイレがすべて載っているとは限りません。営業時間や利用可否は現地で確認してください。</p>
+    </div>
+
+    <h2>歩道チェック</h2>
+    <p class="note">「🚶 歩道チェック」モードで地図をタップすると確認地点を追加できます。ストリートビューで「普通自転車歩道通行可」の標識などを確認して記録してください。自転車は車道が原則で、歩道は標識等で認められた場合などの例外です。</p>
+    <ul id="check-list" class="list"></ul>
+
+    <h2>ルートの保存</h2>
+    <div class="search-row">
+      <input id="route-name" type="text" placeholder="ルート名（例: 木曽川サイクリング）">
+      <button id="save-route-btn" class="btn primary">保存</button>
+    </div>
+    <ul id="saved-routes" class="list"></ul>
+    <div class="toolbar">
+      <button id="export-gpx-btn" class="btn">GPX書き出し</button>
+      <label class="btn file-btn">GPX読み込み<input id="import-gpx" type="file" accept=".gpx,application/gpx+xml" hidden></label>
+    </div>
+  </section>
+
+  <!-- ===== Navigation ===== -->
+  <section id="tab-nav" class="panel">
+    <div id="next-turn" class="next-turn hidden">
+      <span id="turn-arrow" class="turn-arrow">⬆</span>
+      <span id="turn-text">直進</span>
+      <span id="turn-distance"></span>
+    </div>
+    <div class="nav-grid">
+      <div class="nav-cell hero"><span class="stat-label">現在速度</span><span id="nav-speed" class="nav-value">0.0</span><span class="unit">km/h</span></div>
+      <div class="nav-cell"><span class="stat-label">平均速度（走行中）</span><span id="nav-avg" class="nav-value">0.0</span><span class="unit">km/h</span></div>
+      <div class="nav-cell"><span class="stat-label">最高速度</span><span id="nav-max" class="nav-value">0.0</span><span class="unit">km/h</span></div>
+      <div class="nav-cell"><span class="stat-label">距離</span><span id="nav-distance" class="nav-value">0.00</span><span class="unit">km</span></div>
+      <div class="nav-cell"><span class="stat-label">残り距離</span><span id="nav-remaining" class="nav-value">--</span><span class="unit">km</span></div>
+      <div class="nav-cell"><span class="stat-label">走行時間</span><span id="nav-moving" class="nav-value">00:00</span></div>
+      <div class="nav-cell"><span class="stat-label">経過時間</span><span id="nav-elapsed" class="nav-value">00:00</span></div>
+      <div class="nav-cell"><span class="stat-label">停止時間</span><span id="nav-stopped" class="nav-value">00:00</span></div>
+    </div>
+    <p id="nav-status" class="nav-status">ナビ未開始</p>
+    <p id="off-route" class="off-route hidden">⚠ ルートから離れています</p>
+    <div class="toolbar center">
+      <button id="nav-start" class="btn primary big">▶ ナビ開始</button>
+      <button id="nav-pause" class="btn big hidden">⏸ 一時停止</button>
+      <button id="nav-finish" class="btn danger big hidden">■ 終了して保存</button>
+    </div>
+    <p class="note">時速3km未満が5秒続くと自動で計測を止め、動き出すと再開します。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
+  </section>
+
+  <!-- ===== History ===== -->
+  <section id="tab-history" class="panel">
+    <div id="history-summary" class="stats-card"></div>
+    <ul id="ride-list" class="list"></ul>
+    <div id="ride-detail" class="hidden"></div>
+    <div class="toolbar">
+      <button id="export-json-btn" class="btn">全データをJSON書き出し</button>
+      <label class="btn file-btn">JSON読み込み<input id="import-json" type="file" accept=".json,application/json" hidden></label>
+    </div>
+    <p class="note">履歴はこの端末のブラウザ内にだけ保存されます。ブラウザのデータを消すと履歴も消えるので、大事な記録はJSONで書き出して保管してください。</p>
+  </section>
+
+  <!-- ===== Settings ===== -->
+  <section id="tab-settings" class="panel">
+    <label class="setting-row">
+      <span>データ節約モード（推奨）<br><small>地図の最大拡大を抑え、取得結果を積極的に再利用します</small></span>
+      <input type="checkbox" id="data-saver" checked>
+    </label>
+    <div class="stats-card">
+      <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
+      <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
+      <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
+    </div>
+    <div class="toolbar">
+      <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
+      <button id="clear-tiles-btn" class="btn">地図キャッシュを消す</button>
+    </div>
+    <h2>データ消費について</h2>
+    <ul class="note-list">
+      <li>地図は表示した範囲だけ読み込み、見たタイルは端末に保存して再表示時に通信しません。岐阜・愛知全体の事前ダウンロードはしません（地図提供元の規約のため）。</li>
+      <li>場所検索・ルート計算・標高・コンビニ／トイレはボタン操作時のみ通信し、結果を保存して再利用します。</li>
+      <li>ナビ中のGPS計測と履歴保存は端末内だけで完結し、定期送信はありません。</li>
+      <li>ストリートビューはタップしたときだけGoogleマップを開きます（その分は通信します）。</li>
+      <li>出発前にWi-Fiでルート作成と周辺表示を済ませておくと、走行中の通信をほぼゼロにできます。</li>
+    </ul>
+    <h2>出典</h2>
+    <p class="note">地図・場所・施設データ: © OpenStreetMap contributors（ODbL）。ルート計算: FOSSGIS OSRM。標高: OpenTopoData（SRTM）。ストリートビュー: Googleマップへのリンク。</p>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

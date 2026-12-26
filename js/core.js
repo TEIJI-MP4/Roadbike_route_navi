@@ -1,0 +1,287 @@
+// Pure logic: no DOM, no map library, no network.
+// Kept separate so it can be unit-tested and reused in a future iOS (Capacitor/native) build.
+
+export const TARGET_BBOX = { minLat: 34.50, maxLat: 36.50, minLon: 136.05, maxLon: 137.90 };
+export const TARGET_PREFECTURES = ["岐阜県", "愛知県"];
+
+const R = 6371000;
+const rad = (d) => (d * Math.PI) / 180;
+
+export function haversine(a, b) {
+  const dLat = rad(b.lat - a.lat);
+  const dLon = rad(b.lon - a.lon);
+  const s =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
+}
+
+export function pathDistance(points) {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += haversine(points[i - 1], points[i]);
+  return total;
+}
+
+export function bearing(a, b) {
+  const y = Math.sin(rad(b.lon - a.lon)) * Math.cos(rad(b.lat));
+  const x =
+    Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) -
+    Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(rad(b.lon - a.lon));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+export function inTargetBbox(p) {
+  return (
+    p.lat >= TARGET_BBOX.minLat && p.lat <= TARGET_BBOX.maxLat &&
+    p.lon >= TARGET_BBOX.minLon && p.lon <= TARGET_BBOX.maxLon
+  );
+}
+
+// Sample up to `max` points evenly by distance along a polyline.
+// Returns [{lat, lon, dist}] where dist is metres from the start.
+export function sampleAlongPath(points, max = 100) {
+  if (!points.length) return [];
+  const total = pathDistance(points);
+  if (points.length <= max || total === 0) {
+    let d = 0;
+    return points.map((p, i) => {
+      if (i > 0) d += haversine(points[i - 1], p);
+      return { lat: p.lat, lon: p.lon, dist: d };
+    });
+  }
+  const step = total / (max - 1);
+  const out = [{ lat: points[0].lat, lon: points[0].lon, dist: 0 }];
+  let acc = 0;
+  let nextAt = step;
+  for (let i = 1; i < points.length; i++) {
+    const seg = haversine(points[i - 1], points[i]);
+    while (acc + seg >= nextAt && out.length < max - 1) {
+      const t = seg === 0 ? 0 : (nextAt - acc) / seg;
+      out.push({
+        lat: points[i - 1].lat + (points[i].lat - points[i - 1].lat) * t,
+        lon: points[i - 1].lon + (points[i].lon - points[i - 1].lon) * t,
+        dist: nextAt,
+      });
+      nextAt += step;
+    }
+    acc += seg;
+  }
+  const last = points[points.length - 1];
+  out.push({ lat: last.lat, lon: last.lon, dist: total });
+  return out;
+}
+
+// Elevation gain/loss with light smoothing and a noise threshold,
+// so GPS/DEM jitter does not inflate the gain.
+export function elevationGainLoss(elevations, threshold = 3) {
+  const vals = elevations.filter((v) => typeof v === "number" && Number.isFinite(v));
+  if (vals.length < 2) return { gain: 0, loss: 0, min: vals[0] ?? null, max: vals[0] ?? null };
+  const smooth = vals.map((v, i) => {
+    const a = vals[Math.max(0, i - 1)];
+    const b = vals[Math.min(vals.length - 1, i + 1)];
+    return (a + v + b) / 3;
+  });
+  // Keep endpoints exact so a simple climb reports its true gain.
+  smooth[0] = vals[0];
+  smooth[smooth.length - 1] = vals[vals.length - 1];
+  let gain = 0, loss = 0, ref = smooth[0];
+  for (let i = 1; i < smooth.length; i++) {
+    const diff = smooth[i] - ref;
+    if (diff >= threshold) { gain += diff; ref = smooth[i]; }
+    else if (diff <= -threshold) { loss += -diff; ref = smooth[i]; }
+  }
+  // Remainder below threshold at the end still counts if it is the overall trend.
+  const tail = smooth[smooth.length - 1] - ref;
+  if (tail > 0 && gain === 0 && loss === 0) gain += tail;
+  if (tail < 0 && gain === 0 && loss === 0) loss += -tail;
+  return { gain, loss, min: Math.min(...vals), max: Math.max(...vals) };
+}
+
+// Distance from a point to a polyline, plus progress (metres along the line)
+// of the closest point. Uses a local equirectangular projection: fine at route scale.
+export function nearestOnPath(point, path) {
+  if (!path.length) return { distance: Infinity, progress: 0, index: -1 };
+  const kx = rad(1) * R * Math.cos(rad(point.lat));
+  const ky = rad(1) * R;
+  const px = point.lon * kx, py = point.lat * ky;
+  let best = { distance: Infinity, progress: 0, index: 0 };
+  let acc = 0;
+  for (let i = 1; i < path.length; i++) {
+    const ax = path[i - 1].lon * kx, ay = path[i - 1].lat * ky;
+    const bx = path[i].lon * kx, by = path[i].lat * ky;
+    const dx = bx - ax, dy = by - ay;
+    const len2 = dx * dx + dy * dy;
+    const segLen = haversine(path[i - 1], path[i]);
+    let t = len2 === 0 ? 0 : ((px - ax) * dx + (py - ay) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    const cx = ax + dx * t, cy = ay + dy * t;
+    const d = Math.hypot(px - cx, py - cy);
+    if (d < best.distance) best = { distance: d, progress: acc + segLen * t, index: i - 1 };
+    acc += segLen;
+  }
+  if (path.length === 1) {
+    best = { distance: haversine(point, path[0]), progress: 0, index: 0 };
+  }
+  return best;
+}
+
+// Auto-pause state machine.
+// Feed it {t (ms), speedKmh, movedM (metres since last sample)} samples.
+export class AutoPause {
+  constructor({ pauseBelowKmh = 3, pauseAfterMs = 5000, resumeAboveKmh = 4, resumeMovedM = 12 } = {}) {
+    this.pauseBelowKmh = pauseBelowKmh;
+    this.pauseAfterMs = pauseAfterMs;
+    this.resumeAboveKmh = resumeAboveKmh;
+    this.resumeMovedM = resumeMovedM;
+    this.state = "moving"; // "moving" | "paused"
+    this.slowSince = null;
+    this.movedWhilePaused = 0;
+  }
+  update({ t, speedKmh, movedM = 0 }) {
+    if (this.state === "moving") {
+      if (speedKmh < this.pauseBelowKmh) {
+        if (this.slowSince === null) this.slowSince = t;
+        if (t - this.slowSince >= this.pauseAfterMs) {
+          this.state = "paused";
+          this.movedWhilePaused = 0;
+          this.slowSince = null;
+        }
+      } else {
+        this.slowSince = null;
+      }
+    } else {
+      this.movedWhilePaused += movedM;
+      if (speedKmh >= this.resumeAboveKmh || this.movedWhilePaused >= this.resumeMovedM) {
+        this.state = "moving";
+        this.slowSince = null;
+        this.movedWhilePaused = 0;
+      }
+    }
+    return this.state;
+  }
+}
+
+export function averageSpeedKmh(distanceM, movingMs) {
+  if (!movingMs || movingMs <= 0) return 0;
+  return (distanceM / 1000) / (movingMs / 3600000);
+}
+
+export function summarizeRides(rides) {
+  const total = { count: rides.length, distanceM: 0, movingMs: 0, gainM: 0 };
+  const byMonth = new Map();
+  for (const r of rides) {
+    total.distanceM += r.distanceM || 0;
+    total.movingMs += r.movingMs || 0;
+    total.gainM += r.gainM || 0;
+    const key = (r.startedAt || "").slice(0, 7); // YYYY-MM
+    if (!byMonth.has(key)) byMonth.set(key, { month: key, count: 0, distanceM: 0, movingMs: 0, gainM: 0 });
+    const m = byMonth.get(key);
+    m.count += 1;
+    m.distanceM += r.distanceM || 0;
+    m.movingMs += r.movingMs || 0;
+    m.gainM += r.gainM || 0;
+  }
+  return { total, months: [...byMonth.values()].sort((a, b) => b.month.localeCompare(a.month)) };
+}
+
+// Downsample a recorded track for storage: keep a point when it is at least
+// minDistM from the last kept point or minGapMs later; always keep first/last.
+export function thinTrack(track, { minDistM = 8, minGapMs = 10000, maxPoints = 4000 } = {}) {
+  if (track.length <= 2) return [...track];
+  const out = [track[0]];
+  for (let i = 1; i < track.length - 1; i++) {
+    const last = out[out.length - 1];
+    if (haversine(last, track[i]) >= minDistM || track[i].t - last.t >= minGapMs) out.push(track[i]);
+  }
+  out.push(track[track.length - 1]);
+  if (out.length <= maxPoints) return out;
+  const stride = Math.ceil(out.length / maxPoints);
+  const capped = out.filter((_, i) => i % stride === 0);
+  if (capped[capped.length - 1] !== out[out.length - 1]) capped.push(out[out.length - 1]);
+  return capped;
+}
+
+export function simpleHash(str) {
+  let h = 5381;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+export function coordKey(p, digits = 5) {
+  return `${p.lat.toFixed(digits)},${p.lon.toFixed(digits)}`;
+}
+
+const esc = (s) => String(s ?? "").replace(/[<>&'"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]));
+
+export function toGpx({ name, points, track = false }) {
+  const pts = points.map((p) => {
+    const ele = typeof p.ele === "number" ? `<ele>${p.ele.toFixed(1)}</ele>` : "";
+    const time = p.t ? `<time>${new Date(p.t).toISOString()}</time>` : "";
+    const tag = track ? "trkpt" : "rtept";
+    return `    <${tag} lat="${p.lat.toFixed(6)}" lon="${p.lon.toFixed(6)}">${ele}${time}</${tag}>`;
+  }).join("\n");
+  const body = track
+    ? `  <trk><name>${esc(name)}</name><trkseg>\n${pts}\n  </trkseg></trk>`
+    : `  <rte><name>${esc(name)}</name>\n${pts}\n  </rte>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="roadbike-route-navi" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${esc(name)}</name></metadata>\n${body}\n</gpx>\n`;
+}
+
+// Minimal GPX reader (trkpt / rtept / wpt), enough for route import.
+export function parseGpx(text) {
+  const points = [];
+  const re = /<(?:trkpt|rtept|wpt)\b[^>]*\blat="([\d.-]+)"[^>]*\blon="([\d.-]+)"[^>]*>([\s\S]*?)<\/(?:trkpt|rtept|wpt)>|<(?:trkpt|rtept|wpt)\b[^>]*\blat="([\d.-]+)"[^>]*\blon="([\d.-]+)"[^>]*\/>/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const lat = parseFloat(m[1] ?? m[4]);
+    const lon = parseFloat(m[2] ?? m[5]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const eleMatch = /<ele>([\d.-]+)<\/ele>/.exec(m[3] || "");
+    points.push({ lat, lon, ele: eleMatch ? parseFloat(eleMatch[1]) : undefined });
+  }
+  const nameMatch = /<name>([^<]*)<\/name>/.exec(text);
+  return { name: nameMatch ? nameMatch[1] : "", points };
+}
+
+export function formatDistance(m) {
+  if (!Number.isFinite(m)) return "--";
+  return m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`;
+}
+
+export function formatDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "--:--";
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const min = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = String(min).padStart(2, "0");
+  const ss = String(sec).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function turnLabel(modifier, type) {
+  if (type === "arrive") return "目的地";
+  if (type === "depart") return "出発";
+  switch (modifier) {
+    case "left": return "左折";
+    case "right": return "右折";
+    case "slight left": return "やや左";
+    case "slight right": return "やや右";
+    case "sharp left": return "鋭角に左";
+    case "sharp right": return "鋭角に右";
+    case "uturn": return "Uターン";
+    case "straight": return "直進";
+    default: return "直進";
+  }
+}
+
+export function turnArrow(modifier, type) {
+  if (type === "arrive") return "🏁";
+  switch (modifier) {
+    case "left": case "sharp left": return "⬅";
+    case "right": case "sharp right": return "➡";
+    case "slight left": return "↖";
+    case "slight right": return "↗";
+    case "uturn": return "↩";
+    default: return "⬆";
+  }
+}
