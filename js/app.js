@@ -6,9 +6,9 @@ import {
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
-} from "./core.js?v=12";
-import { db, newId, getSetting, setSetting } from "./db.js?v=12";
-import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=12";
+} from "./core.js?v=13";
+import { db, newId, getSetting, setSetting } from "./db.js?v=13";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchPoisInBounds, fetchElevation, streetViewUrl, netStats } from "./api.js?v=13";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -93,7 +93,11 @@ const map = L.map("map", {
   center: [35.32, 136.95],
   zoom: 9,
   minZoom: 8,
-  maxZoom: 17,
+  // Zoom right in to 19 so a narrow street running alongside a big road
+  // can be tapped precisely. Vector tiles top out at z14 and are simply
+  // overzoomed (no extra downloads); the raster fallback overzooms its
+  // z18 tiles the same way.
+  maxZoom: 19,
   maxBounds: [[TARGET_BBOX.minLat - 0.15, TARGET_BBOX.minLon - 0.15], [TARGET_BBOX.maxLat + 0.15, TARGET_BBOX.maxLon + 0.15]],
   zoomControl: true,
 });
@@ -144,8 +148,12 @@ function modernizeMapStyle(style, pale = false) {
   // Smooth zoom interpolation from [[zoom, value], …] stops. Used for road
   // widths / opacities so lines grow gradually instead of jumping (and so
   // casings stay thin and pale while zoomed out).
-  const zoomStops = (stops) => ["interpolate", ["linear"], ["zoom"],
-    ...stops.flatMap(([zoom, value]) => [zoom, value])];
+  const zoomStops = (stops) => {
+    const last = stops[stops.length - 1];
+    const capped = last[0] < 24 ? [...stops, [24, last[1]]] : stops;
+    return ["interpolate", ["linear"], ["zoom"],
+      ...capped.flatMap(([zoom, value]) => [zoom, value])];
+  };
   const fadeIn = (startZoom, from, to, span = 0.8) =>
     zoomStops([[startZoom, from], [startZoom + span, to]]);
   const delayLayer = (layer, minzoom) => {
@@ -213,7 +221,7 @@ function modernizeMapStyle(style, pale = false) {
       setLayout(layer, "symbol-placement", ["step", ["zoom"], "point", 11, "line"]);
       setLayout(layer, "symbol-spacing", 300);
       setLayout(layer, "text-font", ["Noto Sans Bold"]);
-      setLayout(layer, "text-size", ["interpolate", ["linear"], ["zoom"], 10, 10, 14, 11.5]);
+      setLayout(layer, "text-size", ["interpolate", ["linear"], ["zoom"], 10, 10, 14, 11.5, 18, 12.5, 19, 13]);
       setLayout(layer, "text-padding", 2);
       setLayout(layer, "icon-padding", 2);
       setPaint(layer, "text-color", "#ffffff");
@@ -258,6 +266,20 @@ function modernizeMapStyle(style, pale = false) {
     const textField = layer.layout?.["text-field"];
     if (textField && JSON.stringify(textField).includes('"name"') && !id.includes("shield")) {
       layer.layout["text-field"] = ["coalesce", ["get", "name:ja"], ["get", "name"], ["get", "name_en"]];
+    }
+    if (id.startsWith("highway-name")) {
+      const routeIs = (network) => ["any",
+        ...[1, 2, 3].map((n) => ["==", ["get", `route_${n}_network`], network])];
+      const englishRouteName = ["any",
+        ["in", "Rte", ["coalesce", ["get", "name"], ""]],
+        ["in", "Route", ["coalesce", ["get", "name"], ""]]];
+      layer.layout["text-field"] = ["case",
+        ["all", ["has", "name:ja"], ["!=", ["get", "name:ja"], ""]], ["get", "name:ja"],
+        ["all", routeIs("JP:national"), ["has", "ref"], englishRouteName],
+          ["concat", "国道", ["to-string", ["get", "ref"]], "号"],
+        ["all", routeIs("JP:prefectural"), ["has", "ref"], englishRouteName],
+          ["concat", "県道", ["to-string", ["get", "ref"]], "号"],
+        ["coalesce", ["get", "name"], ["get", "name_en"]]];
     }
     if (layer.type === "symbol" && textField) {
       const bold = id.includes("shield") || id === "label_city_capital" || id.startsWith("label_country");
@@ -343,44 +365,44 @@ function modernizeMapStyle(style, pale = false) {
       if (id.includes("path") || id.includes("pedestrian")) {
         color = casing ? "#d7e0e6" : "#c8d3da";
         minzoom = 14.5;
-        widths = [[[14.5, 1.3], [15, 1.7], [16, 2.5], [17, 3.8]],
-                  [[14.5, 0.7], [15, 1], [16, 1.7], [17, 2.8]]];
+        widths = [[[14.5, 1.3], [15, 1.7], [16, 2.5], [17, 3.8], [18, 5.1], [19, 6.9]],
+                  [[14.5, 0.7], [15, 1], [16, 1.7], [17, 2.8], [18, 3.8], [19, 5.1]]];
         casingOpacity = fadeIn(14.5, 0.25, 0.5);
         fillOpacity = 0.8;
       } else if (id.includes("service") || id.includes("track")) {
         color = casing ? "#d3dde4" : "#ffffff";
         minzoom = 14.5;
-        widths = [[[14.5, 1.2], [15, 1.8], [16, 3], [17, 5]],
-                  [[14.5, 0.7], [15, 1.1], [16, 2.2], [17, 4]]];
+        widths = [[[14.5, 1.2], [15, 1.8], [16, 3], [17, 5], [18, 6.8], [19, 9.2]],
+                  [[14.5, 0.7], [15, 1.1], [16, 2.2], [17, 4], [18, 5.4], [19, 7.3]]];
         casingOpacity = fadeIn(14.5, 0.3, 0.55);
         fillOpacity = fadeIn(14.5, 0.75, 1);
       } else if (id.includes("minor") || id.includes("street")) {
         color = casing ? "#c7d2da" : "#ffffff";
         minzoom = 13.5;
-        widths = [[[13.5, 1.4], [14, 2.4], [15, 3.8], [16, 6], [17, 9]],
-                  [[13.5, 0.8], [14, 1.5], [15, 2.8], [16, 4.8], [17, 7.5]]];
+        widths = [[[13.5, 1.4], [14, 2.4], [15, 3.8], [16, 6], [17, 9], [18, 12.2], [19, 16.5]],
+                  [[13.5, 0.8], [14, 1.5], [15, 2.8], [16, 4.8], [17, 7.5], [18, 10.1], [19, 13.7]]];
         casingOpacity = fadeIn(13.5, 0, 0.65, 1.2);
         fillOpacity = fadeIn(13.5, 0.55, 1, 1);
       } else if (id.includes("link")) {
         color = casing ? "#a7bccb" : "#dbe7f0";
         minzoom = 12.5;
-        widths = [[[12.5, 1.6], [13, 2.2], [14, 3.2], [15, 4.6], [16, 7], [17, 10]],
-                  [[12.5, 0.8], [13, 1.3], [14, 2.2], [15, 3.5], [16, 5.7], [17, 8.5]]];
+        widths = [[[12.5, 1.6], [13, 2.2], [14, 3.2], [15, 4.6], [16, 7], [17, 10], [18, 13.5], [19, 18.2]],
+                  [[12.5, 0.8], [13, 1.3], [14, 2.2], [15, 3.5], [16, 5.7], [17, 8.5], [18, 11.5], [19, 15.5]]];
         casingOpacity = fadeIn(12.5, 0.45, 0.75, 1.5);
       } else if (id.includes("secondary") || id.includes("tertiary")) {
         color = casing ? "#a7bccb" : "#c9d8e3";
-        widths = [[[9, 1.6], [11, 2.2], [13, 3.2], [14, 4.4], [15, 6.2], [16, 8.8], [17, 12.5]],
-                  [[9, 0.9], [11, 1.4], [13, 2.3], [14, 3.3], [15, 4.9], [16, 7.3], [17, 10.8]]];
+        widths = [[[9, 1.6], [11, 2.2], [13, 3.2], [14, 4.4], [15, 6.2], [16, 8.8], [17, 12.5], [18, 16.9], [19, 22.8]],
+                  [[9, 0.9], [11, 1.4], [13, 2.3], [14, 3.3], [15, 4.9], [16, 7.3], [17, 10.8], [18, 14.6], [19, 19.7]]];
         casingOpacity = zoomStops([[9, 0.5], [14, 0.85]]);
       } else if (id.includes("motorway")) {
         color = casing ? "#87a3ba" : "#a9c0d4";
-        widths = [[[6, 1.2], [8, 1.9], [10, 2.8], [12, 4.3], [14, 6.8], [15, 9.2], [16, 12.5], [17, 16.5]],
-                  [[6, 0.7], [8, 1.2], [10, 2], [12, 3.3], [14, 5.4], [15, 7.6], [16, 10.7], [17, 14.5]]];
+        widths = [[[6, 1.2], [8, 1.9], [10, 2.8], [12, 4.3], [14, 6.8], [15, 9.2], [16, 12.5], [17, 16.5], [18, 22.3], [19, 30.1]],
+                  [[6, 0.7], [8, 1.2], [10, 2], [12, 3.3], [14, 5.4], [15, 7.6], [16, 10.7], [17, 14.5], [18, 19.6], [19, 26.4]]];
         casingOpacity = zoomStops([[6, 0.6], [14, 0.9]]);
       } else if (id.includes("trunk") || id.includes("primary") || id.includes("major")) {
         color = casing ? "#8fa6ba" : subtle ? "#cbd9e4" : "#aec2d3";
-        widths = [[[8, 1.7], [10, 2.5], [12, 3.9], [14, 6.2], [15, 8.4], [16, 11.5], [17, 15.5]],
-                  [[8, 1], [10, 1.7], [12, 2.9], [14, 4.8], [15, 6.8], [16, 9.7], [17, 13.5]]];
+        widths = [[[8, 1.7], [10, 2.5], [12, 3.9], [14, 6.2], [15, 8.4], [16, 11.5], [17, 15.5], [18, 20.9], [19, 28.3]],
+                  [[8, 1], [10, 1.7], [12, 2.9], [14, 4.8], [15, 6.8], [16, 9.7], [17, 13.5], [18, 18.2], [19, 24.6]]];
         casingOpacity = zoomStops([[8, 0.6], [14, 0.9]]);
       } else if (id.includes("rail")) {
         color = id.includes("hatching") || id.includes("dash") ? "#c3ced6" : "#8fa0ad";
@@ -411,7 +433,7 @@ function modernizeMapStyle(style, pale = false) {
         setLayout(layer, "symbol-spacing", major ? 340 : 280);
         setLayout(layer, "text-rotation-alignment", "map");
         setLayout(layer, "text-size",
-          ["interpolate", ["linear"], ["zoom"], 11, 11, 14, 12.5, 16, 13.5]);
+          ["interpolate", ["linear"], ["zoom"], 11, 11, 14, 12.5, 16, 13.5, 19, 14.5]);
         setLayout(layer, "text-padding", 2);
         setPaint(layer, "text-color", id === "railway-name" ? "#546e7a" : "#5b6b76");
         setPaint(layer, "text-halo-color", "#ffffff");
@@ -435,7 +457,7 @@ function modernizeMapStyle(style, pale = false) {
           // 町名・丁目: only once zoomed in, with wide collision padding
           // so they stay sparse instead of speckling the map.
           layer.minzoom = 14.8;
-          setLayout(layer, "text-size", zoomStops([[14.8, 10.5], [16, 11.5], [17, 12]]));
+          setLayout(layer, "text-size", zoomStops([[14.8, 10.5], [16, 11.5], [17, 12], [19, 12.5]]));
           setLayout(layer, "text-padding", 10);
         } else if (id === "label_other") {
           layer.minzoom = Math.max(layer.minzoom || 0, 11.5);
@@ -539,7 +561,8 @@ function addRasterFallback(reason) {
   baseGeneration++;
   removeBaseLayer();
   baseLayer = L.tileLayer("https://tile.openstreetmap.jp/styles/osm-bright-ja/{z}/{x}/{y}.png", {
-    maxZoom: 18,
+    maxZoom: 19,
+    maxNativeZoom: 18, // z19 reuses enlarged z18 tiles (no extra data)
     detectRetina: false, // retina tiles double data use; keep off
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
@@ -767,7 +790,7 @@ async function snapPoint(point, maxSnapM) {
       toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
       return null;
     }
-    if (snapped.distance > snapAllowanceM(maxSnapM, snapped.name)) {
+    if (snapped.distance > snapAllowanceM(maxSnapM, snapped.name, map.getZoom())) {
       toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップするか、歩道の上を長押し／「歩道・手動ピン」でなぞってください`, 4500);
       return null;
     }
@@ -782,7 +805,7 @@ async function snapPoint(point, maxSnapM) {
 }
 
 function warnSnapOffset(distanceM) {
-  if (distanceM >= 40) {
+  if (distanceM >= (map.getZoom() >= 18 ? 18 : 40)) {
     toast(`近くの道へ約${Math.round(distanceM)}m寄せました。歩道に置くときは長押し／手動ピンを使ってね`, 5000);
   }
 }
@@ -1181,7 +1204,7 @@ async function doCalc() {
     else renderPois();
     drawRouteLine();
     renderRouteStats();
-    map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
+    map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
 
     setLabel("標高取得中…");
     await loadElevation();
@@ -1513,7 +1536,7 @@ async function renderSavedRoutes() {
     drawRouteLine();
     renderRouteStats();
     if (state.elevationProfile) drawElevationChart(state.elevationProfile);
-    if (state.geometry.length) map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
+    if (state.geometry.length) map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
     toast(`「${r.name}」を開きました`);
   }));
   $("saved-routes").querySelectorAll("[data-gpx-route]").forEach((b) => b.addEventListener("click", async () => {
@@ -1610,7 +1633,7 @@ $("import-gpx").addEventListener("change", async (e) => {
   renderWaypoints();
   drawRouteLine();
   renderRouteStats();
-  map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
+  map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
   toast("GPXを読み込みました。必要なら「ルート計算」で道路に合わせ直せます");
   e.target.value = "";
 });
@@ -1888,7 +1911,7 @@ function renderRideDetail(ride) {
   drawSeriesChart($("ride-ele-chart"), (ride.track || []).map((p) => p.ele), "#039be5");
   if (ride.track?.length) {
     trackLine.setLatLngs(ride.track.map((p) => [p.lat, p.lon]));
-    map.fitBounds(trackLine.getBounds(), { padding: [30, 30] });
+    map.fitBounds(trackLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
   }
   $("ride-memo-save").addEventListener("click", async () => {
     ride.memo = $("ride-memo").value;
@@ -1991,8 +2014,10 @@ async function renderSettings() {
 }
 
 function applyDataSaver() {
-  map.setMaxZoom(state.dataSaver ? 17 : 18);
-  if (state.dataSaver && map.getZoom() > 17) map.setZoom(17);
+  // Zoom stays available to 19 even with the data saver on: the vector
+  // tiles end at z14 and are overzoomed locally, and the raster fallback
+  // overzooms its z18 tiles, so a deeper zoom fetches no extra detail.
+  map.setMaxZoom(19);
 }
 
 $("data-saver").addEventListener("change", async (e) => {

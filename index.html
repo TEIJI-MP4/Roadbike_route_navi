@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=12">
+<link rel="stylesheet" href="css/styles.css?v=13">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v12</span>
+  <span class="version-badge" title="アプリのバージョン">v13</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -126,7 +126,7 @@
       <button id="elevation-btn" class="btn">標高を取得</button>
       <button id="poi-btn" class="btn">コンビニ・トイレを表示</button>
     </div>
-    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は、歩道の上を長押しすると手動ピンを直接置けます（その後はタップで続けられます）。「歩道・手動ピン」に切り替えてなぞっても同じです。オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります。置いたピンは経由地リストの「手動に変える／通常に戻す」で切り替えでき、通常ピンと手動ピンは混ぜて使えます。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
+    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。歩道を通る区間は、歩道の上を長押しすると手動ピンを直接置けます（その後はタップで続けられます）。「歩道・手動ピン」に切り替えてなぞっても同じです。オレンジの四角ピンがタップした場所にそのまま置かれ、その区間はなぞった線どおりに直線でつながります。置いたピンは経由地リストの「手動に変える／通常に戻す」で切り替えでき、通常ピンと手動ピンは混ぜて使えます。大きい道と並走する細い道は、地図を大きく拡大（最大19）してからタップすると選び分けやすくなります。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
     <h2>経由地</h2>
     <ol id="waypoint-list" class="list numbered"></ol>
@@ -197,14 +197,14 @@
   <!-- ===== Settings ===== -->
   <section id="tab-settings" class="panel">
     <label class="setting-row">
-      <span>データ節約モード（推奨）<br><small>地図の最大拡大を抑え、取得結果を積極的に再利用します</small></span>
+      <span>データ節約モード（推奨）<br><small>取得結果を積極的に再利用します（地図の拡大は最大19まで使えます）</small></span>
       <input type="checkbox" id="data-saver" checked>
     </label>
     <div class="stats-card">
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v12</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v13</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -241,6 +241,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=12"></script>
+<script type="module" src="js/app.js?v=13"></script>
 </body>
 </html>

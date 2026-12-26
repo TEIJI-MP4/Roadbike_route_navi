@@ -314,6 +314,14 @@ export function compassLabel(deg) {
 // gets extra allowance — still bounded, never "anywhere".
 export function snapThresholdM(zoom) {
   if (!Number.isFinite(zoom)) return 90;
+  // Zoomed right in (17+), a tap is precise, so keep the allowance tight:
+  // that is what lets a narrow street running alongside a big road
+  // (国道248号・可児バイパスの下の側道など) be picked instead of the
+  // arterial next to it. Zoom 15 and below keep the long-standing values.
+  if (zoom >= 19) return 25;
+  if (zoom >= 18) return 35;
+  if (zoom >= 17) return 50;
+  if (zoom >= 16) return 70;
   if (zoom >= 15) return 90;
   if (zoom >= 14) return 115;
   if (zoom >= 13) return 140;
@@ -324,9 +332,19 @@ export function isMajorRoadName(name = "") {
   return /国道|県道|都道|府道|道道|バイパス|幹線|環状|大通り|通り/.test(String(name));
 }
 
-export function snapAllowanceM(baseMaxM, roadName = "") {
+export function snapAllowanceM(baseMaxM, roadName = "", zoom = NaN) {
   const base = Number.isFinite(baseMaxM) && baseMaxM > 0 ? baseMaxM : 90;
-  return isMajorRoadName(roadName) ? Math.min(base + 70, 260) : base;
+  if (!isMajorRoadName(roadName)) return base;
+  // The wide-road bonus shrinks as you zoom in: at 18-19 the tap already
+  // says which of two parallel roads is meant, and a big bonus would let
+  // the arterial swallow a tap aimed at the side street beside it.
+  const bonus = !Number.isFinite(zoom) ? 70
+    : zoom >= 19 ? 10
+    : zoom >= 18 ? 15
+    : zoom >= 17 ? 25
+    : zoom >= 16 ? 40
+    : 70;
+  return Math.min(base + bonus, 260);
 }
 
 // ---- Mixed manual / road routing ----
