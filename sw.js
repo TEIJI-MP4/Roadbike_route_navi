@@ -1,7 +1,7 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v3";
-const TILE_CACHE = "tiles-v2";
+const SHELL_CACHE = "shell-v4";
+const TILE_CACHE = "tiles-v3";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
@@ -17,6 +17,9 @@ const SHELL_FILES = [
   "./icons/icon-512.png",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css",
   "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js",
+  "https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css",
+  "https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js",
+  "https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js",
 ];
 
 self.addEventListener("install", (event) => {
@@ -49,8 +52,10 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return; // API POSTs (Overpass) go to network; app caches results in IndexedDB.
 
-  // Map tiles: cache-first, only tiles the user actually viewed.
-  if (url.hostname.endsWith(".basemaps.cartocdn.com") || url.hostname === "tile.openstreetmap.org") {
+  // Map tiles / vector style assets: cache-first, only what was viewed.
+  // OpenFreeMap serves the style, vector tiles, glyphs and sprites.
+  if (url.hostname === "tiles.openfreemap.org" ||
+      url.hostname === "tile.openstreetmap.jp" || url.hostname === "tile.openstreetmap.org") {
     event.respondWith(
       caches.open(TILE_CACHE).then(async (cache) => {
         const hit = await cache.match(event.request);

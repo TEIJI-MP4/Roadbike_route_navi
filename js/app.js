@@ -94,18 +94,158 @@ const map = L.map("map", {
   maxBounds: [[TARGET_BBOX.minLat - 0.15, TARGET_BBOX.minLon - 0.15], [TARGET_BBOX.maxLat + 0.15, TARGET_BBOX.maxLon + 0.15]],
   zoomControl: true,
 });
-const tileLayer = L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png", {
-  subdomains: "abcd",
-  maxZoom: 19,
-  detectRetina: false, // retina tiles double data use; keep off
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>',
-}).addTo(map);
 map.zoomControl.setPosition("bottomright");
+map.attributionControl.setPrefix(false);
+map.attributionControl.addAttribution(
+  '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> ' +
+  '&copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> ' +
+  'Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>');
+
+// Modern, pale vector basemap: OpenFreeMap Liberty recoloured toward the
+// reference photo (blue-grey arterials, white minor streets, pale land,
+// light-blue water, soft-green parks, colourful POIs, road shields).
+// Leaflet still owns markers/dragging/popups; MapLibre only draws the base.
+// If WebGL / the style is unavailable, fall back to OSM Japan raster tiles.
+// (CARTO raster basemaps now require an API key, so they are not used.)
+const MAP_STYLE_URLS = {
+  standard: "https://tiles.openfreemap.org/styles/liberty",
+  pale: "https://tiles.openfreemap.org/styles/positron",
+};
+let baseLayer = null;
+let mapStyleName = "standard";
+const mapStyleCache = new Map();
+
+function modernizeMapStyle(style, pale = false) {
+  const out = JSON.parse(JSON.stringify(style));
+  delete out.sources?.ne2_shaded;
+  out.layers = (out.layers || []).filter((layer) => layer.id !== "natural_earth");
+  const setPaint = (layer, key, value) => {
+    layer.paint = layer.paint || {};
+    layer.paint[key] = value;
+  };
+  for (const layer of out.layers) {
+    const id = layer.id || "";
+    // Japanese labels first where the style carries a name expression.
+    const textField = layer.layout?.["text-field"];
+    if (textField && JSON.stringify(textField).includes('"name"') && !id.includes("shield")) {
+      layer.layout["text-field"] = ["coalesce", ["get", "name:ja"], ["get", "name"], ["get", "name_en"]];
+    }
+    if (id === "background") setPaint(layer, "background-color", pale ? "#f7f9fa" : "#f2f3f5");
+    else if (id === "water") setPaint(layer, "fill-color", pale ? "#c7e6f5" : "#aadcf5");
+    else if (id.startsWith("waterway")) setPaint(layer, "line-color", "#8fcbe8");
+    else if (id === "park") { setPaint(layer, "fill-color", "#c9e7c0"); setPaint(layer, "fill-opacity", 0.75); }
+    else if (id.includes("wood") || id.includes("grass") || id.includes("cemetery") || id.includes("pitch") || id.includes("track")) {
+      if (layer.type === "fill") setPaint(layer, "fill-color", "#d9efcf");
+    } else if (id.includes("residential")) setPaint(layer, "fill-color", pale ? "#f5f5f2" : "#f5f1e8");
+    else if (id.includes("hospital")) setPaint(layer, "fill-color", "#fde7ef");
+    else if (id.includes("school")) setPaint(layer, "fill-color", "#eef3d8");
+    else if (id.startsWith("building")) {
+      if (layer.type === "fill") {
+        setPaint(layer, "fill-color", pale ? "#eceff1" : "#e9e7e1");
+        setPaint(layer, "fill-outline-color", "#d8dde0");
+      }
+    } else if (layer.type === "line" && (id.includes("road_") || id.includes("bridge_") || id.includes("tunnel_"))) {
+      const casing = id.includes("casing");
+      let color = null;
+      if (id.includes("motorway")) color = casing ? "#5f829e" : "#7fa3bc";
+      else if (id.includes("trunk") || id.includes("primary")) color = casing ? "#6f8da6" : "#93aec4";
+      else if (id.includes("secondary") || id.includes("tertiary")) color = casing ? "#93aec4" : "#c3d3e0";
+      else if (id.includes("link")) color = casing ? "#93aec4" : "#d7e3ee";
+      else if (id.includes("minor") || id.includes("street")) color = casing ? "#d4dde3" : "#ffffff";
+      else if (id.includes("service") || id.includes("track")) color = casing ? "#dde3e7" : "#ffffff";
+      else if (id.includes("path") || id.includes("pedestrian")) color = "#cbd5dc";
+      else if (id.includes("rail")) color = "#9aa7b1";
+      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" ? "#cfdde8" : color);
+    } else if (layer.type === "symbol") {
+      if (id.includes("shield")) {
+        layer.minzoom = Math.min(layer.minzoom ?? 8, 8);
+        layer.layout = layer.layout || {};
+        layer.layout["symbol-spacing"] = 170;
+        layer.layout["text-size"] = 10.5;
+        setPaint(layer, "text-color", "#37474f");
+        setPaint(layer, "text-halo-color", "#ffffff");
+        setPaint(layer, "text-halo-width", 1.2);
+      } else if (id.includes("highway-name")) {
+        setPaint(layer, "text-color", "#546e7a");
+        setPaint(layer, "text-halo-color", "#ffffff");
+        setPaint(layer, "text-halo-width", 1.4);
+      } else if (id.includes("water")) {
+        setPaint(layer, "text-color", "#4a90b8");
+      } else if (id.includes("park")) {
+        setPaint(layer, "text-color", "#4c8c64");
+      } else if (!id.includes("poi")) {
+        setPaint(layer, "text-color", "#5f6b73");
+        setPaint(layer, "text-halo-color", "rgba(255,255,255,.92)");
+        setPaint(layer, "text-halo-width", 1.3);
+      }
+    }
+  }
+  return out;
+}
+
+async function loadMapStyle(name) {
+  if (mapStyleCache.has(name)) return mapStyleCache.get(name);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(MAP_STYLE_URLS[name], { signal: controller.signal });
+    if (!res.ok) throw new Error(`map style ${res.status}`);
+    const style = modernizeMapStyle(await res.json(), name === "pale");
+    mapStyleCache.set(name, style);
+    return style;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function addRasterFallback() {
+  if (baseLayer) return;
+  baseLayer = L.tileLayer("https://tile.openstreetmap.jp/styles/osm-bright-ja/{z}/{x}/{y}.png", {
+    maxZoom: 18,
+    detectRetina: false, // retina tiles double data use; keep off
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  }).addTo(map);
+}
+
+async function addVectorBaseMap() {
+  if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
+  const style = await loadMapStyle(mapStyleName);
+  baseLayer = L.maplibreGL({
+    style,
+    pixelRatio: 1, // no retina rendering: keep mobile data / GPU use down
+    attributionControl: false,
+  }).addTo(map);
+  const glMap = baseLayer.getMaplibreMap?.();
+  glMap?.on?.("error", (e) => console.warn("basemap", e?.error?.message || e));
+}
+addVectorBaseMap().catch((err) => {
+  console.warn("Vector basemap unavailable; using raster fallback", err);
+  addRasterFallback();
+});
+
+$("layer-btn").addEventListener("click", async () => {
+  const next = mapStyleName === "standard" ? "pale" : "standard";
+  const btn = $("layer-btn");
+  btn.disabled = true;
+  try {
+    const style = await loadMapStyle(next);
+    const glMap = baseLayer?.getMaplibreMap?.();
+    if (!glMap) throw new Error("vector basemap unavailable");
+    glMap.setStyle(style);
+    mapStyleName = next;
+    btn.setAttribute("aria-pressed", String(next === "pale"));
+    toast(next === "pale" ? "淡色地図にしました" : "標準地図にしました");
+  } catch {
+    toast("地図スタイルを切り替えられませんでした");
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 const routeCasing = L.polyline([], { color: "#ffffff", weight: 9, opacity: 0.95 }).addTo(map);
-const routeLine = L.polyline([], { color: "#1a73e8", weight: 5, opacity: 0.95 }).addTo(map);
+const routeLine = L.polyline([], { color: "#1565c0", weight: 5, opacity: 0.95 }).addTo(map);
 const trackCasing = L.polyline([], { color: "#ffffff", weight: 8, opacity: 0.9 }).addTo(map);
-const trackLine = L.polyline([], { color: "#1a73e8", weight: 4, opacity: 0.9 }).addTo(map);
+const trackLine = L.polyline([], { color: "#1565c0", weight: 4, opacity: 0.9 }).addTo(map);
 const shieldLayer = L.layerGroup().addTo(map);
 const waypointLayer = L.layerGroup().addTo(map);
 const poiLayer = L.layerGroup().addTo(map);
@@ -257,6 +397,11 @@ function setMode(mode) {
   $("mode-check").classList.toggle("active", mode === "check");
   document.querySelectorAll("[data-mode-btn]").forEach((b) =>
     b.classList.toggle("active", b.dataset.modeBtn === mode));
+  document.querySelectorAll("[data-chip]").forEach((b) => {
+    if (b.dataset.chip === "waypoint" || b.dataset.chip === "check") {
+      b.classList.toggle("active", b.dataset.chip === mode);
+    }
+  });
   const hint = mode === "waypoint"
     ? "道の近くをタップして経由地を追加（ピンは道の上に置かれます）"
     : "地図をタップして歩道チェック地点を追加";
@@ -367,7 +512,7 @@ async function doSearch() {
       const r = results[Number(b.dataset.addResult)];
       b.disabled = true;
       try {
-        if (await addWaypoint(r, r.name, 250)) map.setView([r.lat, r.lon], Math.max(map.getZoom(), 14));
+        if (await addWaypoint(r, r.name, 250)) { $("search-results").innerHTML = ""; map.setView([r.lat, r.lon], Math.max(map.getZoom(), 14)); }
       } finally { b.disabled = false; }
     }));
     if (fromCache) toast("保存済みの検索結果を表示しました（通信なし）");
@@ -510,15 +655,15 @@ function drawElevationChart(profile) {
     const y = height - pad - ((p.ele - min) / Math.max(1, max - min)) * (height - pad * 2);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
-  ctx.strokeStyle = "#1a73e8";
+  ctx.strokeStyle = "#039be5";
   ctx.lineWidth = 2;
   ctx.stroke();
   ctx.lineTo(width - pad, height - pad);
   ctx.lineTo(pad, height - pad);
   ctx.closePath();
-  ctx.fillStyle = "rgba(26,115,232,.15)";
+  ctx.fillStyle = "rgba(41,182,232,.18)";
   ctx.fill();
-  ctx.fillStyle = "#5c6a63";
+  ctx.fillStyle = "#607d8b";
   ctx.font = "11px sans-serif";
   ctx.fillText(`${Math.round(max)}m`, pad + 2, 14);
   ctx.fillText(`${Math.round(min)}m`, pad + 2, height - 4);
@@ -532,14 +677,38 @@ function poiIconHtml(kind) {
 }
 
 // ---------------- POIs ----------------
-$("poi-btn").addEventListener("click", async () => {
-  if (state.geometry.length < 2) { toast("先にルート計算をしてください"); return; }
+async function loadPois() {
+  if (state.geometry.length < 2) { toast("先にルート計算をしてください"); return false; }
+  let ok = false;
   await withBusy($("poi-btn"), "検索中…", async () => {
     const { pois, fromCache } = await fetchPois(state.geometry);
     state.pois = pois;
     $("poi-section").classList.remove("hidden");
     renderPois();
+    ok = true;
     toast(fromCache ? "保存済みの施設情報を表示しました（通信なし）" : `${pois.length}件見つかりました`);
+  });
+  return ok;
+}
+$("poi-btn").addEventListener("click", loadPois);
+document.querySelectorAll("[data-chip]").forEach((chip) => {
+  chip.addEventListener("click", async () => {
+    const kind = chip.dataset.chip;
+    if (kind === "waypoint" || kind === "check") { setMode(kind); return; }
+    $("show-convenience").checked = kind === "convenience";
+    $("show-toilets").checked = kind === "toilets";
+    document.querySelectorAll("[data-chip]").forEach((b) => {
+      if (b.dataset.chip === "convenience" || b.dataset.chip === "toilets") {
+        b.classList.toggle("active", b.dataset.chip === kind);
+      }
+    });
+    if (state.pois.length) {
+      $("poi-section").classList.remove("hidden");
+      renderPois();
+      $("poi-section").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } else if (await loadPois()) {
+      $("poi-section").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   });
 });
 $("show-convenience").addEventListener("change", renderPois);
@@ -1026,8 +1195,8 @@ function renderRideDetail(ride) {
       <input id="ride-memo" type="text" placeholder="メモ" value="${esc(ride.memo || "")}">
       <button id="ride-memo-save" class="btn primary">メモ保存</button>
     </div>`;
-  drawSeriesChart($("ride-speed-chart"), (ride.track || []).map((p) => p.speedKmh), "#1d7fd1");
-  drawSeriesChart($("ride-ele-chart"), (ride.track || []).map((p) => p.ele), "#0b6e4f");
+  drawSeriesChart($("ride-speed-chart"), (ride.track || []).map((p) => p.speedKmh), "#1565c0");
+  drawSeriesChart($("ride-ele-chart"), (ride.track || []).map((p) => p.ele), "#039be5");
   if (ride.track?.length) {
     trackLine.setLatLngs(ride.track.map((p) => [p.lat, p.lon]));
     map.fitBounds(trackLine.getBounds(), { padding: [30, 30] });
@@ -1051,7 +1220,7 @@ function drawSeriesChart(canvas, values, color) {
   const ctx = canvas.getContext("2d");
   ctx.scale(dpr, dpr);
   if (vals.length < 2) {
-    ctx.fillStyle = "#5c6a63";
+    ctx.fillStyle = "#607d8b";
     ctx.font = "13px sans-serif";
     ctx.fillText("データがありません", 10, 24);
     return;
@@ -1068,7 +1237,7 @@ function drawSeriesChart(canvas, values, color) {
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   ctx.stroke();
-  ctx.fillStyle = "#5c6a63";
+  ctx.fillStyle = "#607d8b";
   ctx.font = "11px sans-serif";
   ctx.fillText(`最大 ${Math.round(max * 10) / 10}`, pad + 2, 14);
   ctx.fillText(`最小 ${Math.round(min * 10) / 10}`, pad + 2, height - 4);

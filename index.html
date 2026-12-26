@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#29b6e8">
 <meta name="description" content="岐阜県・愛知県専用のロードバイク ルート作成・ナビ。データ消費を抑えるブラウザアプリ。">
 <title>ロードバイク ルート・ナビ（岐阜・愛知）</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -12,6 +12,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
 <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -23,11 +24,28 @@
 
 <div id="map-wrap">
   <div id="map" aria-label="地図"></div>
+  <div class="map-search-overlay">
+    <div class="search-bar map-search-bar">
+      <span class="search-pin" aria-hidden="true"><svg viewBox="0 0 24 32" width="20" height="27"><path fill="#29b6e8" d="M12 0C5.9 0 1 4.9 1 11c0 7.6 9.4 19.4 9.8 19.9a1.6 1.6 0 0 0 2.4 0C13.6 30.4 23 18.6 23 11 23 4.9 18.1 0 12 0z"/><circle cx="12" cy="11" r="4.2" fill="#fff"/></svg></span>
+      <input id="search-input" type="search" placeholder="ここで検索（例: 岐阜駅、名古屋城）" autocomplete="off">
+      <button id="search-btn" class="btn primary">検索</button>
+    </div>
+    <ul id="search-results" class="list search-results-overlay"></ul>
+    <div class="map-chips" aria-label="地図のカテゴリ">
+      <button class="map-chip active" data-chip="waypoint"><span aria-hidden="true">📍</span>経由地</button>
+      <button class="map-chip" data-chip="convenience"><span aria-hidden="true">🏪</span>コンビニ</button>
+      <button class="map-chip" data-chip="toilets"><span aria-hidden="true">🚻</span>トイレ</button>
+      <button class="map-chip" data-chip="check"><span aria-hidden="true">🚶</span>歩道チェック</button>
+    </div>
+  </div>
   <div id="next-turn" class="next-turn hidden">
     <span id="turn-arrow" class="turn-arrow">⬆</span>
     <span class="turn-main"><span id="turn-distance"></span><span id="turn-text">直進</span></span>
   </div>
   <div class="map-fabs">
+    <button id="layer-btn" class="map-fab" aria-label="地図スタイルを切り替え" title="地図スタイルを切り替え">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#546e7a" d="m12 3 10 5-10 5L2 8l10-5zm-8.2 8.2L2 12.1l10 5 10-5-1.8-.9L12 15.3l-8.2-4.1zm0 4L2 16.1l10 5 10-5-1.8-.9L12 19.3l-8.2-4.1z"/></svg>
+    </button>
     <button id="locate-btn" class="map-fab" aria-label="現在地へ移動" title="現在地へ移動">
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="#5f6368" d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0-6 1.2 3.2A7 7 0 0 1 18.8 11L22 12l-3.2 1.2A7 7 0 0 1 13.2 18.8L12 22l-1.2-3.2A7 7 0 0 1 5.2 13L2 12l3.2-1.2A7 7 0 0 1 10.8 5.2L12 2z"/></svg>
     </button>
@@ -60,13 +78,6 @@
 <main>
   <!-- ===== Route editor ===== -->
   <section id="tab-route" class="panel active">
-    <div class="search-bar">
-      <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#5f6368" d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
-      <input id="search-input" type="search" placeholder="場所を検索（例: 岐阜駅、名古屋城）" autocomplete="off">
-      <button id="search-btn" class="btn primary">検索</button>
-    </div>
-    <ul id="search-results" class="list"></ul>
-
     <div class="toolbar">
       <button id="mode-waypoint" class="btn toggle active">経由地</button>
       <button id="mode-check" class="btn toggle">歩道チェック</button>
@@ -202,7 +213,7 @@
       <li>出発前にWi-Fiでルート作成と周辺表示を済ませておくと、走行中の通信をほぼゼロにできます。</li>
     </ul>
     <h2>出典</h2>
-    <p class="note">地図タイル: CARTO Voyager（© OpenStreetMap contributors（ODbL）© CARTO）。場所・施設データ: OpenStreetMap。ルート計算・道路番号: FOSSGIS OSRM。標高: Open-Meteo（Copernicus DEM）、予備にOpen-Elevation。ストリートビュー: Googleマップへのリンク。</p>
+    <p class="note">地図: OpenFreeMap（OpenFreeMap © OpenMapTiles Data from OpenStreetMap、ODbL）を淡色に調整。読み込めない場合はOpenStreetMap Japanのラスタ地図（© OpenStreetMap contributors）。場所・施設データ: OpenStreetMap。ルート計算・道路番号: FOSSGIS OSRM。標高: Open-Meteo（Copernicus DEM）、予備にOpen-Elevation。ストリートビュー: Googleマップへのリンク。</p>
   </section>
 </main>
 
@@ -222,6 +233,8 @@
 <div id="toast" class="toast hidden" role="status"></div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
