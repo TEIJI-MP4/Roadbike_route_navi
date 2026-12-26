@@ -21,8 +21,26 @@
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
-<div id="map" aria-label="地図"></div>
-<div id="map-hint" class="map-hint">地図をタップして経由地を追加</div>
+<div id="map-wrap">
+  <div id="map" aria-label="地図"></div>
+  <div id="next-turn" class="next-turn hidden">
+    <span id="turn-arrow" class="turn-arrow">⬆</span>
+    <span class="turn-main"><span id="turn-distance"></span><span id="turn-text">直進</span></span>
+  </div>
+  <div id="fs-overlay" class="fs-overlay hidden">
+    <div class="fs-row">
+      <button class="btn toggle active" data-mode-btn="waypoint">📍 経由地</button>
+      <button class="btn toggle" data-mode-btn="check">🚶 歩道チェック</button>
+      <button id="fs-exit" class="btn">✕ 全画面を終了</button>
+    </div>
+    <div class="fs-row">
+      <button id="fs-undo" class="btn">↩ 戻す</button>
+      <button id="fs-calc" class="btn primary">ルート計算</button>
+      <span id="fs-hint" class="fs-hint">道の近くをタップ</span>
+    </div>
+  </div>
+</div>
+<div id="map-hint" class="map-hint">地図をタップして経由地を追加（ピンは道の上に置かれます）</div>
 
 <nav class="tabs" role="tablist">
   <button class="tab active" data-tab="route" role="tab">ルート作成</button>
@@ -45,12 +63,21 @@
       <button id="mode-check" class="btn toggle">🚶 歩道チェック</button>
       <button id="add-current" class="btn">現在地を追加</button>
       <button id="undo-btn" class="btn">↩ 戻す</button>
+      <button id="fullscreen-btn" class="btn">⛶ 地図を全画面</button>
     </div>
     <div class="toolbar">
       <label class="inline-label">つなぎ方
         <select id="route-style">
           <option value="road" selected>道路に沿う（自転車ルート）</option>
           <option value="straight">直線でつなぐ（手動）</option>
+        </select>
+      </label>
+      <label class="inline-label">平均速度
+        <select id="avg-speed">
+          <option value="15">15 km/h</option>
+          <option value="18">18 km/h</option>
+          <option value="20" selected>20 km/h</option>
+          <option value="25">25 km/h</option>
         </select>
       </label>
       <button id="calc-btn" class="btn primary big">ルート計算</button>
@@ -63,7 +90,7 @@
 
     <div id="route-stats" class="stats-card hidden">
       <div><span class="stat-label">距離</span><span id="stat-distance" class="stat-value">--</span></div>
-      <div><span class="stat-label">目安時間</span><span id="stat-duration" class="stat-value">--</span></div>
+      <div><span class="stat-label" id="stat-duration-label">目安時間（平均20km/h・停止時間除く）</span><span id="stat-duration" class="stat-value">--</span></div>
       <div><span class="stat-label">獲得標高</span><span id="stat-gain" class="stat-value">--</span></div>
       <div><span class="stat-label">標高範囲</span><span id="stat-ele-range" class="stat-value">--</span></div>
     </div>
@@ -72,7 +99,7 @@
       <button id="elevation-btn" class="btn">⛰ 標高を取得</button>
       <button id="poi-btn" class="btn">🏪 コンビニ・トイレを表示</button>
     </div>
-    <p class="note">通信を抑えるため、検索・ルート計算・標高・コンビニ／トイレはボタンを押したときだけ取得し、結果を端末に保存して再利用します。</p>
+    <p class="note">経由地のピンは自転車で走れる道の上に自動で置かれます。道から離れた場所をタップすると追加されません。「ルート計算」を押すと標高も同時に取得します。通信は操作したときだけで、結果は端末に保存して再利用します。</p>
 
     <h2>経由地</h2>
     <ol id="waypoint-list" class="list numbered"></ol>
@@ -105,19 +132,17 @@
 
   <!-- ===== Navigation ===== -->
   <section id="tab-nav" class="panel">
-    <div id="next-turn" class="next-turn hidden">
-      <span id="turn-arrow" class="turn-arrow">⬆</span>
-      <span id="turn-text">直進</span>
-      <span id="turn-distance"></span>
-    </div>
     <div class="nav-grid">
-      <div class="nav-cell hero"><span class="stat-label">現在速度</span><span id="nav-speed" class="nav-value">0.0</span><span class="unit">km/h</span></div>
-      <div class="nav-cell"><span class="stat-label">平均速度（走行中）</span><span id="nav-avg" class="nav-value">0.0</span><span class="unit">km/h</span></div>
-      <div class="nav-cell"><span class="stat-label">最高速度</span><span id="nav-max" class="nav-value">0.0</span><span class="unit">km/h</span></div>
-      <div class="nav-cell"><span class="stat-label">距離</span><span id="nav-distance" class="nav-value">0.00</span><span class="unit">km</span></div>
-      <div class="nav-cell"><span class="stat-label">残り距離</span><span id="nav-remaining" class="nav-value">--</span><span class="unit">km</span></div>
-      <div class="nav-cell"><span class="stat-label">走行時間</span><span id="nav-moving" class="nav-value">00:00</span></div>
+      <div class="nav-cell hero"><span class="stat-label">現在速度 km/h</span><span id="nav-speed" class="nav-value">0.0</span></div>
       <div class="nav-cell"><span class="stat-label">経過時間</span><span id="nav-elapsed" class="nav-value">00:00</span></div>
+      <div class="nav-cell"><span class="stat-label">走行時間</span><span id="nav-moving" class="nav-value">00:00</span></div>
+      <div class="nav-cell"><span class="stat-label">平均速度 km/h</span><span id="nav-avg" class="nav-value">0.0</span></div>
+      <div class="nav-cell"><span class="stat-label">距離 km</span><span id="nav-distance" class="nav-value">0.00</span></div>
+      <div class="nav-cell"><span class="stat-label">残り距離 km</span><span id="nav-remaining" class="nav-value">--</span></div>
+      <div class="nav-cell"><span class="stat-label">獲得標高 m</span><span id="nav-gain" class="nav-value">--</span></div>
+      <div class="nav-cell"><span class="stat-label">現在標高 m</span><span id="nav-ele" class="nav-value">--</span></div>
+      <div class="nav-cell"><span class="stat-label">方位</span><span id="nav-heading" class="nav-value">--</span></div>
+      <div class="nav-cell"><span class="stat-label">最高速度 km/h</span><span id="nav-max" class="nav-value">0.0</span></div>
       <div class="nav-cell"><span class="stat-label">停止時間</span><span id="nav-stopped" class="nav-value">00:00</span></div>
     </div>
     <p id="nav-status" class="nav-status">ナビ未開始</p>

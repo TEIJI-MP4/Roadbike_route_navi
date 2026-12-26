@@ -1,13 +1,13 @@
 // UI + map + navigation. Pure calculations live in core.js,
 // network access in api.js, persistence in db.js.
 import {
-  TARGET_BBOX, TARGET_PREFECTURES, haversine, pathDistance, bearing, inTargetBbox,
+  TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
   sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, averageSpeedKmh,
   summarizeRides, thinTrack, toGpx, parseGpx, formatDistance, formatDuration,
-  turnLabel, turnArrow,
+  turnLabel, turnArrow, estimateDurationS, compassLabel, snapThresholdM,
 } from "./core.js";
 import { db, newId, getSetting, setSetting } from "./db.js";
-import { searchPlaces, prefectureOf, routeSegment, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js";
+import { searchPlaces, snapToRoad, routeWaypoints, fetchPois, fetchElevation, streetViewUrl, netStats } from "./api.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -22,17 +22,18 @@ function toast(msg, ms = 3200) {
 }
 
 async function withBusy(btn, label, fn) {
-  const original = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = label;
+  const btns = Array.isArray(btn) ? btn : [btn];
+  const originals = btns.map((b) => b.textContent);
+  const setLabel = (text) => btns.forEach((b) => { b.textContent = text; });
+  btns.forEach((b) => { b.disabled = true; });
+  setLabel(label);
   try {
-    return await fn();
+    return await fn(setLabel);
   } catch (err) {
     console.error(err);
     toast(err.message || "エラーが発生しました");
   } finally {
-    btn.disabled = false;
-    btn.textContent = original;
+    btns.forEach((b, i) => { b.disabled = false; b.textContent = originals[i]; });
     updateNetIndicator();
   }
 }
@@ -60,6 +61,8 @@ const state = {
   routeName: "",
   undoStack: [],
   dataSaver: true,
+  avgSpeedKmh: 20,
+  fullscreen: false,
 };
 
 function snapshot() {
@@ -117,14 +120,11 @@ function renderWaypoints() {
       icon: L.divIcon({ className: "", html: `<div class="${cls}">${i + 1}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] }),
     }).addTo(waypointLayer);
     marker.on("dragstart", () => snapshot());
-    marker.on("dragend", () => {
+    marker.on("dragend", async () => {
       const ll = marker.getLatLng();
-      if (!inTargetBbox(ll)) {
-        toast("岐阜県・愛知県の範囲外には置けません");
-        renderWaypoints();
-        return;
-      }
-      state.waypoints[i] = { ...state.waypoints[i], lat: ll.lat, lon: ll.lng };
+      const snapped = await snapPoint({ lat: ll.lat, lon: ll.lng }, snapThresholdM(map.getZoom()));
+      if (!snapped) { renderWaypoints(); return; } // revert to previous spot
+      state.waypoints[i] = { ...state.waypoints[i], lat: snapped.lat, lon: snapped.lon };
       invalidateRoute();
       renderWaypoints();
     });
@@ -153,13 +153,42 @@ function renderWaypoints() {
   }));
 }
 
-function addWaypoint(point, name = "") {
+// Pins must land on a rideable road: snap via OSRM nearest, refuse when the
+// tapped point is too far from any road. Never place a pin off-road, and
+// ignore rapid repeat taps while a snap request is in flight.
+let snapInFlight = false;
+async function snapPoint(point, maxSnapM) {
   if (!inTargetBbox(point)) {
     toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
-    return false;
+    return null;
   }
+  if (snapInFlight) { toast("道を確認中です。少し待ってね"); return null; }
+  snapInFlight = true;
+  try {
+    const snapped = await snapToRoad(point);
+    if (!inTargetBbox(snapped)) {
+      toast("対象範囲は岐阜県・愛知県です。その地点は追加できません");
+      return null;
+    }
+    if (snapped.distance > maxSnapM) {
+      toast(`道から約${Math.round(snapped.distance)}m離れています。道の近くをタップしてください`);
+      return null;
+    }
+    return snapped;
+  } catch (err) {
+    toast(err.message || "道を確認できませんでした");
+    return null;
+  } finally {
+    snapInFlight = false;
+    updateNetIndicator();
+  }
+}
+
+async function addWaypoint(point, name = "", maxSnapM = snapThresholdM(map.getZoom())) {
+  const snapped = await snapPoint(point, maxSnapM);
+  if (!snapped) return false;
   snapshot();
-  state.waypoints.push({ lat: point.lat, lon: point.lon, name });
+  state.waypoints.push({ lat: snapped.lat, lon: snapped.lon, name: name || snapped.name || "" });
   invalidateRoute();
   renderWaypoints();
   return true;
@@ -176,7 +205,7 @@ map.on("click", async (e) => {
     toast("歩道チェック地点を追加しました");
     return;
   }
-  addWaypoint(point);
+  await addWaypoint(point);
 });
 
 // ---------------- Tabs / modes ----------------
@@ -194,20 +223,42 @@ function setMode(mode) {
   state.mode = mode;
   $("mode-waypoint").classList.toggle("active", mode === "waypoint");
   $("mode-check").classList.toggle("active", mode === "check");
-  $("map-hint").textContent = mode === "waypoint"
-    ? "地図をタップして経由地を追加（ピンはドラッグで移動できます）"
+  document.querySelectorAll("[data-mode-btn]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.modeBtn === mode));
+  const hint = mode === "waypoint"
+    ? "道の近くをタップして経由地を追加（ピンは道の上に置かれます）"
     : "地図をタップして歩道チェック地点を追加";
+  $("map-hint").textContent = hint;
+  $("fs-hint").textContent = hint;
 }
 $("mode-waypoint").addEventListener("click", () => setMode("waypoint"));
 $("mode-check").addEventListener("click", () => setMode("check"));
+document.querySelectorAll("[data-mode-btn]").forEach((b) =>
+  b.addEventListener("click", () => setMode(b.dataset.modeBtn)));
 
-$("undo-btn").addEventListener("click", () => {
+function doUndo() {
   const prev = state.undoStack.pop();
   if (!prev) { toast("戻せる操作がありません"); return; }
   Object.assign(state, JSON.parse(prev));
   renderWaypoints();
   drawRouteLine();
   renderRouteStats();
+}
+$("undo-btn").addEventListener("click", doUndo);
+$("fs-undo").addEventListener("click", doUndo);
+
+// CSS-based fullscreen map (iPhone Safari has no element Fullscreen API).
+function setMapFullscreen(on) {
+  state.fullscreen = on;
+  document.body.classList.toggle("map-fullscreen", on);
+  $("fs-overlay").classList.toggle("hidden", !on);
+  setTimeout(() => map.invalidateSize(), 60);
+  setTimeout(() => map.invalidateSize(), 350);
+}
+$("fullscreen-btn").addEventListener("click", () => setMapFullscreen(true));
+$("fs-exit").addEventListener("click", () => setMapFullscreen(false));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.fullscreen) setMapFullscreen(false);
 });
 
 $("clear-btn").addEventListener("click", () => {
@@ -240,9 +291,9 @@ $("loop-btn").addEventListener("click", () => {
 $("add-current").addEventListener("click", () => {
   if (!navigator.geolocation) { toast("このブラウザでは位置情報が使えません"); return; }
   navigator.geolocation.getCurrentPosition(
-    (pos) => {
+    async (pos) => {
       const p = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-      if (addWaypoint(p, "現在地")) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 14));
+      if (await addWaypoint(p, "現在地", 200)) map.setView([p.lat, p.lon], Math.max(map.getZoom(), 14));
     },
     () => toast("現在地を取得できませんでした。位置情報の許可を確認してください"),
     { enableHighAccuracy: true, timeout: 10000 }
@@ -263,9 +314,12 @@ async function doSearch() {
           <button class="btn small-btn primary" data-add-result="${i}">経由地に追加</button>
         </div></li>`).join("")
       : `<li>岐阜県・愛知県の中で見つかりませんでした。別の名前で試してください。</li>`;
-    list.querySelectorAll("[data-add-result]").forEach((b) => b.addEventListener("click", () => {
+    list.querySelectorAll("[data-add-result]").forEach((b) => b.addEventListener("click", async () => {
       const r = results[Number(b.dataset.addResult)];
-      if (addWaypoint(r, r.name)) map.setView([r.lat, r.lon], Math.max(map.getZoom(), 14));
+      b.disabled = true;
+      try {
+        if (await addWaypoint(r, r.name, 250)) map.setView([r.lat, r.lon], Math.max(map.getZoom(), 14));
+      } finally { b.disabled = false; }
     }));
     if (fromCache) toast("保存済みの検索結果を表示しました（通信なし）");
   });
@@ -279,6 +333,8 @@ function renderRouteStats() {
   $("route-stats").classList.toggle("hidden", !has);
   if (!has) { $("elevation-chart").classList.add("hidden"); return; }
   $("stat-distance").textContent = formatDistance(state.distanceM);
+  state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
+  $("stat-duration-label").textContent = `目安時間（平均${state.avgSpeedKmh}km/h・停止時間除く）`;
   $("stat-duration").textContent = formatDuration(state.durationS * 1000);
   if (state.elevationProfile) {
     const { gain, loss, min, max } = elevationGainLoss(state.elevationProfile.map((p) => p.ele));
@@ -290,56 +346,52 @@ function renderRouteStats() {
   }
 }
 
-async function verifyWaypointsInArea() {
-  // Reverse checks are cached; unknown (offline) does not block the user.
-  for (const wp of state.waypoints) {
-    const pref = await prefectureOf(wp);
-    if (pref && !TARGET_PREFECTURES.includes(pref)) {
-      throw new Error(`経由地「${wp.name || "地図上の地点"}」は${pref}のため対象範囲外です`);
-    }
-  }
-}
-
-$("calc-btn").addEventListener("click", async () => {
+// One OSRM request for all waypoints, then elevation in the same flow.
+// Area limiting is the bbox check on every pin (snap/search/current) plus
+// prefecture filtering of search results; the old per-waypoint reverse
+// geocoding (1.1s apart, no timeout) is gone.
+async function doCalc() {
   if (state.waypoints.length < 2) { toast("経由地を2つ以上置いてください"); return; }
-  await withBusy($("calc-btn"), "計算中…", async () => {
-    await verifyWaypointsInArea();
+  await withBusy([$("calc-btn"), $("fs-calc")], "ルート計算中…", async (setLabel) => {
     const style = $("route-style").value;
     if (style === "straight") {
       state.geometry = state.waypoints.map((w) => ({ lat: w.lat, lon: w.lon }));
       state.distanceM = pathDistance(state.geometry);
-      state.durationS = state.distanceM / (18 * 1000 / 3600); // 18 km/h estimate
       state.steps = buildStraightSteps(state.waypoints);
     } else {
-      const geometry = [];
-      const steps = [];
-      let distance = 0, duration = 0, cachedSegments = 0;
-      for (let i = 1; i < state.waypoints.length; i++) {
-        const seg = await routeSegment(state.waypoints[i - 1], state.waypoints[i]);
-        if (seg.fromCache) cachedSegments += 1;
-        const pts = geometry.length ? seg.geometry.slice(1) : seg.geometry;
-        geometry.push(...pts);
-        let stepAlong = distance;
-        for (const step of seg.steps) {
-          steps.push({ ...step, alongM: stepAlong });
-          stepAlong += step.distance || 0;
-        }
-        distance += seg.distance;
-        duration += seg.duration;
-      }
-      state.geometry = geometry;
-      state.steps = steps;
-      state.distanceM = distance;
-      state.durationS = duration;
-      if (cachedSegments) toast(`${cachedSegments}区間は保存済みルートを再利用しました`);
+      const route = await routeWaypoints(state.waypoints);
+      state.geometry = route.geometry;
+      state.steps = route.steps;
+      state.distanceM = route.distance;
+      if (route.fromCache) toast("保存済みルートを再利用しました（通信なし）");
     }
+    state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
     state.elevationProfile = null;
     state.pois = [];
     $("poi-section").classList.add("hidden");
     drawRouteLine();
     renderRouteStats();
     map.fitBounds(routeLine.getBounds(), { padding: [30, 30] });
+
+    setLabel("標高取得中…");
+    try {
+      const { profile } = await fetchElevation(state.geometry);
+      state.elevationProfile = profile;
+      renderRouteStats();
+      drawElevationChart(profile);
+    } catch (err) {
+      console.error(err);
+      toast("標高は取得できませんでした（ルートは表示しています）");
+    }
   });
+}
+$("calc-btn").addEventListener("click", doCalc);
+$("fs-calc").addEventListener("click", doCalc);
+
+$("avg-speed").addEventListener("change", async (e) => {
+  state.avgSpeedKmh = Number(e.target.value) || 20;
+  await setSetting("avgSpeedKmh", state.avgSpeedKmh);
+  renderRouteStats();
 });
 
 function buildStraightSteps(waypoints) {
@@ -513,7 +565,7 @@ async function renderSavedRoutes() {
     ? routes.map((r) => `
       <li><div class="row">
         <span class="grow"><strong>${esc(r.name)}</strong>
-          <span class="sub">${formatDistance(r.distanceM || 0)}・経由地${r.waypoints?.length || 0}点・${(r.savedAt || "").slice(0, 10)}</span></span>
+          <span class="sub">${formatDistance(r.distanceM || 0)}・経由地${r.waypoints?.length || 0}点${r.avgSpeedKmh ? `・平均${r.avgSpeedKmh}km/h` : ""}・${(r.savedAt || "").slice(0, 10)}</span></span>
         <button class="btn small-btn primary" data-load-route="${r.id}">開く</button>
         <button class="btn small-btn" data-gpx-route="${r.id}">GPX</button>
         <button class="btn small-btn danger" data-delete-route="${r.id}">削除</button>
@@ -533,6 +585,7 @@ async function renderSavedRoutes() {
     state.routeName = r.name;
     $("route-name").value = r.name;
     if (r.style) $("route-style").value = r.style;
+    if (r.avgSpeedKmh) { state.avgSpeedKmh = r.avgSpeedKmh; $("avg-speed").value = String(r.avgSpeedKmh); }
     renderWaypoints();
     drawRouteLine();
     renderRouteStats();
@@ -558,6 +611,7 @@ $("save-route-btn").addEventListener("click", async () => {
     waypoints: state.waypoints, geometry: state.geometry, steps: state.steps,
     distanceM: state.distanceM, durationS: state.durationS,
     elevationProfile: state.elevationProfile, style: $("route-style").value,
+    avgSpeedKmh: state.avgSpeedKmh,
     savedAt: new Date().toISOString(),
   });
   state.routeName = name;
@@ -582,7 +636,7 @@ $("import-gpx").addEventListener("change", async (e) => {
   state.waypoints = sampleAlongPath(inArea, Math.min(30, inArea.length)).map((p) => ({ lat: p.lat, lon: p.lon, name: "" }));
   state.geometry = inArea;
   state.distanceM = pathDistance(inArea);
-  state.durationS = state.distanceM / (18 * 1000 / 3600);
+  state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
   state.steps = buildStraightSteps(state.waypoints);
   state.elevationProfile = null;
   if (name) $("route-name").value = name;
@@ -600,6 +654,7 @@ const nav = {
   startedAt: 0, movingMs: 0, stoppedMs: 0, lastTickAt: 0,
   distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
   lastPoint: null, track: [], autoPause: new AutoPause(), progressM: 0,
+  currentEle: null, headingDeg: null, gainM: null,
 };
 
 function navElapsedMs(now = Date.now()) {
@@ -614,6 +669,10 @@ function updateNavDisplay() {
   $("nav-remaining").textContent = state.distanceM > 0
     ? Math.max(0, (state.distanceM - nav.progressM) / 1000).toFixed(2)
     : "--";
+  $("nav-gain").textContent = nav.gainM === null ? "--" : String(Math.round(nav.gainM));
+  $("nav-ele").textContent = nav.currentEle === null ? "--" : String(Math.round(nav.currentEle));
+  $("nav-heading").textContent = nav.headingDeg === null
+    ? "--" : `${compassLabel(nav.headingDeg)} ${Math.round(nav.headingDeg)}°`;
   $("nav-moving").textContent = formatDuration(nav.movingMs);
   $("nav-elapsed").textContent = formatDuration(navElapsedMs());
   $("nav-stopped").textContent = formatDuration(nav.stoppedMs);
@@ -646,6 +705,10 @@ function onPosition(pos) {
   }
   if (nav.running) map.panTo([point.lat, point.lon], { animate: true });
 
+  if (typeof pos.coords.altitude === "number") nav.currentEle = pos.coords.altitude;
+  if (typeof pos.coords.heading === "number" && pos.coords.heading >= 0 && (pos.coords.speed ?? 0) > 0.5) {
+    nav.headingDeg = pos.coords.heading;
+  }
   if (!nav.running || accuracy > 60) { updateNavDisplay(); return; }
 
   let movedM = 0;
@@ -676,8 +739,13 @@ function onPosition(pos) {
   };
   const lastTrack = nav.track[nav.track.length - 1];
   if (!lastTrack || haversine(lastTrack, point) >= 5 || now - lastTrack.t >= 10000) {
+    if (lastTrack && haversine(lastTrack, point) >= 10 && nav.speedKmh >= 3) {
+      nav.headingDeg = bearing(lastTrack, point);
+    }
     nav.track.push(trackPoint);
     trackLine.setLatLngs(nav.track.map((p) => [p.lat, p.lon]));
+    const eles = nav.track.map((p) => p.ele).filter((v) => typeof v === "number");
+    nav.gainM = eles.length >= 2 ? elevationGainLoss(eles, 5).gain : null;
   }
   nav.lastPoint = { ...point, t: now };
 
@@ -705,7 +773,11 @@ $("nav-start").addEventListener("click", () => {
     running: true, manualPaused: false, startedAt: Date.now(), lastTickAt: Date.now(),
     movingMs: 0, stoppedMs: 0, distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
     lastPoint: null, track: [], progressM: 0, autoPause: new AutoPause(),
+    currentEle: null, headingDeg: null, gainM: null,
   });
+  document.body.classList.add("nav-active");
+  window.scrollTo(0, 0);
+  setTimeout(() => map.invalidateSize(), 60);
   trackLine.setLatLngs([]);
   $("off-route").classList.add("hidden");
   nav.watchId = navigator.geolocation.watchPosition(onPosition, (err) => {
@@ -737,6 +809,8 @@ $("nav-pause").addEventListener("click", () => {
 $("nav-finish").addEventListener("click", async () => {
   if (!nav.running) return;
   nav.running = false;
+  document.body.classList.remove("nav-active");
+  setTimeout(() => map.invalidateSize(), 60);
   if (nav.watchId !== null) navigator.geolocation.clearWatch(nav.watchId);
   clearInterval(nav.timerId);
   try { await nav.wakeLock?.release(); } catch { /* ignore */ }
@@ -969,6 +1043,8 @@ $("clear-tiles-btn").addEventListener("click", async () => {
 
 // ---------------- Init ----------------
 async function init() {
+  state.avgSpeedKmh = await getSetting("avgSpeedKmh", 20);
+  $("avg-speed").value = String(state.avgSpeedKmh);
   state.dataSaver = await getSetting("dataSaver", true);
   $("data-saver").checked = state.dataSaver;
   applyDataSaver();

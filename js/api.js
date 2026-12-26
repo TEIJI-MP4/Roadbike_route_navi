@@ -11,7 +11,7 @@
 //   already exhausted during development, so OpenTopoData is the default.)
 
 import { cacheGet, cacheSet } from "./db.js";
-import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance } from "./core.js";
+import { TARGET_BBOX, TARGET_PREFECTURES, coordKey, sampleAlongPath, simpleHash, nearestOnPath, haversine, pathDistance, parseOsrmRoute } from "./core.js";
 
 export const netStats = { requests: 0, bytes: 0, cacheHits: 0 };
 
@@ -25,13 +25,19 @@ async function throttle(service, minGapMs) {
   lastCallAt.set(service, Date.now());
 }
 
-async function fetchJson(url, { service, minGapMs = 1100, options = {} } = {}) {
+// Every request has a hard timeout so the UI can never sit on "計算中…"
+// forever. Only plain network errors get one short retry; timeouts and
+// HTTP errors fail fast with a readable message.
+async function fetchJson(url, { service, minGapMs = 1100, timeoutMs = 12000, options = {} } = {}) {
   await throttle(service, minGapMs);
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(url, {
         ...options,
+        signal: controller.signal,
         // Browsers ignore the User-Agent header (they send their own + Referer,
         // which satisfies Nominatim policy); non-browser runtimes use ours.
         headers: { Accept: "application/json", "User-Agent": "roadbike-route-navi/0.1 (personal PWA)", ...(options.headers || {}) },
@@ -39,11 +45,21 @@ async function fetchJson(url, { service, minGapMs = 1100, options = {} } = {}) {
       const text = await res.text();
       netStats.requests += 1;
       netStats.bytes += new Blob([text]).size;
-      if (!res.ok) throw new Error(`通信エラー (${res.status})`);
+      if (!res.ok) {
+        const err = new Error(`通信エラー (${res.status})。少し待って再試行してください`);
+        err.noRetry = true;
+        throw err;
+      }
       return JSON.parse(text);
     } catch (err) {
+      if (err?.name === "AbortError") {
+        throw new Error(`通信がタイムアウトしました（${Math.round(timeoutMs / 1000)}秒）。電波の良い場所で再試行してください`);
+      }
       lastError = err;
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 1200));
+      if (err?.noRetry || attempt === 1) break;
+      await new Promise((r) => setTimeout(r, 800));
+    } finally {
+      clearTimeout(timer);
     }
   }
   throw lastError instanceof Error && lastError.message.startsWith("通信エラー")
@@ -79,8 +95,9 @@ export async function searchPlaces(query) {
   return { results, fromCache: false };
 }
 
-// Reverse-check which prefecture a point is in (used before route calc / save).
-// Cached on a ~100m grid so repeat checks cost no data.
+// Reverse-check which prefecture a point is in. Kept for optional checks;
+// route calculation no longer calls this per waypoint (it was the main
+// cause of multi-minute waits). Area limiting is bbox + search filtering.
 export async function prefectureOf(point) {
   const key = `rev:${coordKey(point, 3)}`;
   const cached = await cacheGet(key);
@@ -99,34 +116,42 @@ export async function prefectureOf(point) {
   return pref;
 }
 
-// ---- Bicycle routing (FOSSGIS OSRM), cached per segment ----
-// Segment caching means adding one waypoint only fetches the new segment.
-export async function routeSegment(a, b) {
-  const key = `seg:${coordKey(a)}>${coordKey(b)}`;
+// ---- Snap a point to the nearest rideable road (OSRM nearest) ----
+// Waypoint pins must always sit on a road a bicycle can use. The caller
+// decides how far is too far; this returns the snapped point + distance.
+export async function snapToRoad(point) {
+  const key = `snap:${coordKey(point)}`;
   const cached = await cacheGet(key);
   if (cached) { netStats.cacheHits += 1; return { ...cached, fromCache: true }; }
-  const coords = `${a.lon.toFixed(6)},${a.lat.toFixed(6)};${b.lon.toFixed(6)},${b.lat.toFixed(6)}`;
+  const url =
+    `https://routing.openstreetmap.de/routed-bike/nearest/v1/driving/${point.lon.toFixed(6)},${point.lat.toFixed(6)}?number=1`;
+  const data = await fetchJson(url, { service: "osrm", minGapMs: 300, timeoutMs: 8000 });
+  const wp = data.waypoints?.[0];
+  if (data.code !== "Ok" || !wp?.location) throw new Error("近くに自転車で走れる道が見つかりませんでした");
+  const [lon, lat] = wp.location;
+  const result = { lat, lon, distance: wp.distance ?? haversine(point, { lat, lon }), name: wp.name || "" };
+  await cacheSet(key, result, 30 * DAY);
+  return { ...result, fromCache: false };
+}
+
+// ---- Bicycle routing (FOSSGIS OSRM): ALL waypoints in ONE request ----
+// The old per-segment serial requests (plus a reverse-geocode per waypoint)
+// made a 23-waypoint route take minutes. One request returns every leg;
+// steps get cumulative alongM from parseOsrmRoute. Whole route is cached.
+export async function routeWaypoints(points) {
+  const key = `route:${simpleHash(points.map((p) => coordKey(p)).join(">"))}`;
+  const cached = await cacheGet(key);
+  if (cached) { netStats.cacheHits += 1; return { ...cached, fromCache: true }; }
+  const coords = points.map((p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`).join(";");
   const url =
     `https://routing.openstreetmap.de/routed-bike/route/v1/driving/${coords}` +
     "?overview=full&geometries=geojson&steps=true&annotations=false";
-  const data = await fetchJson(url, { service: "osrm", minGapMs: 600 });
-  if (data.code !== "Ok" || !data.routes?.length) throw new Error("この区間のルートが見つかりませんでした");
-  const route = data.routes[0];
-  const geometry = route.geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
-  const steps = [];
-  for (const leg of route.legs || []) {
-    for (const step of leg.steps || []) {
-      const [lon, lat] = step.maneuver.location;
-      steps.push({
-        lat, lon,
-        type: step.maneuver.type,
-        modifier: step.maneuver.modifier || "",
-        name: step.name || "",
-        distance: step.distance,
-      });
-    }
+  const data = await fetchJson(url, { service: "osrm", minGapMs: 300, timeoutMs: 20000 });
+  if (data.code !== "Ok" || !data.routes?.length) {
+    throw new Error("ルートが見つかりませんでした。経由地の位置を少しずらして再試行してください");
   }
-  const result = { geometry, steps, distance: route.distance, duration: route.duration };
+  const result = parseOsrmRoute(data.routes[0]);
+  if (result.geometry.length < 2) throw new Error("ルートが見つかりませんでした");
   await cacheSet(key, result, 30 * DAY);
   return { ...result, fromCache: false };
 }
@@ -154,6 +179,7 @@ export async function fetchPois(routePoints, { radiusM = 600 } = {}) {
   const data = await fetchJson("https://overpass-api.de/api/interpreter", {
     service: "overpass",
     minGapMs: 1500,
+    timeoutMs: 40000,
     options: {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -193,7 +219,7 @@ export async function fetchElevation(routePoints) {
   if (cached) { netStats.cacheHits += 1; return { profile: cached, fromCache: true }; }
   const locations = samples.map((s) => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`).join("|");
   const url = `https://api.opentopodata.org/v1/srtm90m?locations=${encodeURIComponent(locations)}`;
-  const data = await fetchJson(url, { service: "opentopodata" });
+  const data = await fetchJson(url, { service: "opentopodata", timeoutMs: 15000 });
   if (data.status !== "OK" || !Array.isArray(data.results)) throw new Error("標高を取得できませんでした");
   const profile = samples.map((s, i) => ({
     lat: s.lat, lon: s.lon, dist: s.dist,

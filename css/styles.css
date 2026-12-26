@@ -23,7 +23,8 @@ body {
 .app-header h1 { font-size: 17px; margin: 0; }
 .area-badge { background: rgba(255,255,255,.22); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
 .net-indicator { margin-left: auto; font-size: 12px; opacity: .92; }
-#map { height: 46vh; min-height: 300px; width: 100%; background: #e8edea; }
+#map-wrap { position: relative; }
+#map { height: 46vh; height: 46dvh; min-height: 300px; width: 100%; background: #e8edea; }
 .map-hint {
   text-align: center; font-size: 13px; color: var(--muted);
   padding: 6px 8px; background: #eef3f0; border-bottom: 1px solid var(--line);
@@ -78,11 +79,18 @@ select { padding: 9px; border: 1px solid var(--line); border-radius: 10px; backg
 .note-list { font-size: 13px; color: var(--muted); line-height: 1.7; padding-left: 18px; }
 .hidden { display: none !important; }
 .next-turn {
-  display: flex; align-items: center; gap: 14px; background: var(--green-dark); color: #fff;
-  border-radius: 14px; padding: 14px 18px; font-size: 22px; font-weight: 700; margin-bottom: 12px;
+  position: absolute; top: 10px; left: 10px; right: 10px; z-index: 800;
+  display: flex; align-items: center; gap: 14px; background: rgba(255,255,255,.96); color: var(--ink);
+  border-radius: 14px; padding: 10px 16px; font-weight: 700;
+  box-shadow: 0 2px 10px rgba(0,0,0,.25); pointer-events: none;
 }
-.turn-arrow { font-size: 40px; line-height: 1; }
-#turn-distance { margin-left: auto; font-size: 20px; }
+.turn-arrow {
+  font-size: 34px; line-height: 1; background: #1d7fd1; color: #fff;
+  width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none;
+}
+.turn-main { display: flex; flex-direction: column; min-width: 0; }
+#turn-distance { font-size: 30px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+#turn-text { font-size: 16px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .nav-cell {
   background: var(--card); border: 1px solid var(--line); border-radius: 14px;
@@ -123,4 +131,39 @@ select { padding: 9px; border: 1px solid var(--line); border-radius: 10px; backg
 @media (max-width: 480px) {
   #map { height: 42vh; }
   .nav-cell.hero .nav-value { font-size: 60px; }
+}
+
+/* ---- Fullscreen map (CSS-based: works on iPhone Safari) ---- */
+.fs-overlay {
+  position: absolute; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 900;
+  display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+}
+.fs-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; pointer-events: none; }
+.fs-row .btn { pointer-events: auto; box-shadow: 0 2px 8px rgba(0,0,0,.25); padding: 12px 14px; font-size: 15px; }
+.fs-hint {
+  background: rgba(20,28,24,.85); color: #fff; border-radius: 999px; padding: 8px 14px; font-size: 13px;
+}
+body.map-fullscreen { overflow: hidden; }
+body.map-fullscreen #map-wrap { position: fixed; inset: 0; z-index: 1500; background: #e8edea; }
+body.map-fullscreen #map { height: 100%; min-height: 0; }
+body.map-fullscreen .leaflet-top { top: env(safe-area-inset-top); }
+
+/* ---- Navigation: cycle-computer layout (map top half, data bottom) ---- */
+body.nav-active { overflow-x: hidden; }
+body.nav-active .app-header, body.nav-active .tabs, body.nav-active .map-hint { display: none; }
+body.nav-active #map { height: 48vh; height: 48dvh; min-height: 240px; }
+body.nav-active main { padding: 8px 10px calc(10px + env(safe-area-inset-bottom)); }
+body.nav-active .nav-grid { grid-template-columns: repeat(3, 1fr); gap: 8px; }
+body.nav-active .nav-cell { padding: 8px 10px; border-radius: 12px; }
+body.nav-active .nav-cell.hero { grid-column: span 3; flex-direction: row; align-items: baseline; justify-content: center; gap: 12px; padding: 2px 10px; }
+body.nav-active .nav-cell.hero .stat-label { font-size: 14px; }
+body.nav-active .nav-cell.hero .nav-value { font-size: 84px; }
+body.nav-active .nav-value { font-size: 27px; }
+body.nav-active .nav-status { margin: 8px 0 2px; }
+body.nav-active #tab-nav .note { display: none; }
+body.nav-active #tab-nav .toolbar.center { position: sticky; bottom: calc(6px + env(safe-area-inset-bottom)); }
+body.nav-active #tab-nav .toolbar.center .btn.big { flex: 1; padding: 16px 10px; font-size: 17px; }
+@media (max-width: 480px) {
+  body.nav-active .nav-cell.hero .nav-value { font-size: 72px; }
+  body.nav-active .nav-value { font-size: 23px; }
 }

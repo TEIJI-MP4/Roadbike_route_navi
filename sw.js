@@ -1,6 +1,6 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v1";
+const SHELL_CACHE = "shell-v2";
 const TILE_CACHE = "tiles-v1";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
@@ -65,19 +65,25 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // App shell + Leaflet CDN: cache-first, refresh in background.
-  const isShell = url.origin === self.location.origin || url.hostname === "unpkg.com";
-  if (isShell) {
+  // App shell (same origin): network-first with a short timeout so updates
+  // arrive immediately, falling back to cache offline. Leaflet CDN:
+  // cache-first (pinned version).
+  const isShell = url.origin === self.location.origin;
+  const isCdn = url.hostname === "unpkg.com";
+  if (isShell || isCdn) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
         const hit = await cache.match(event.request, { ignoreSearch: true });
+        if (isCdn && hit) return hit;
         const network = fetch(event.request)
           .then((res) => {
             if (res.ok || res.type === "opaque") cache.put(event.request, res.clone());
             return res;
           })
           .catch(() => hit);
-        return hit || network;
+        if (!hit) return network;
+        const timeout = new Promise((resolve) => setTimeout(() => resolve(hit), 3000));
+        return Promise.race([network, timeout]);
       })
     );
     return;

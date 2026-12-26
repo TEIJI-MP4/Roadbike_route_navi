@@ -274,6 +274,63 @@ export function turnLabel(modifier, type) {
   }
 }
 
+// Estimated riding time from distance and an assumed average speed.
+// Stopped time (signals, rests) is NOT included.
+export function estimateDurationS(distanceM, avgSpeedKmh) {
+  if (!Number.isFinite(distanceM) || distanceM <= 0) return 0;
+  const kmh = Number.isFinite(avgSpeedKmh) && avgSpeedKmh > 0 ? avgSpeedKmh : 20;
+  return distanceM / (kmh * 1000 / 3600);
+}
+
+const COMPASS_16 = ["北", "北北東", "北東", "東北東", "東", "東南東", "南東", "南南東",
+  "南", "南南西", "南西", "西南西", "西", "西北西", "北西", "北北西"];
+
+export function compassLabel(deg) {
+  if (!Number.isFinite(deg)) return "--";
+  const idx = Math.round((((deg % 360) + 360) % 360) / 22.5) % 16;
+  return COMPASS_16[idx];
+}
+
+// How far a tapped point may be from the nearest rideable road before we
+// refuse to place a pin. Zoomed out, one finger tap covers many metres,
+// so the allowance grows a little; the pin still always lands ON a road.
+export function snapThresholdM(zoom) {
+  if (!Number.isFinite(zoom)) return 75;
+  if (zoom >= 15) return 75;
+  if (zoom >= 14) return 100;
+  if (zoom >= 13) return 125;
+  return 150;
+}
+
+// Parse one OSRM route object (all waypoints in a single request) into
+// geometry + maneuver steps with cumulative distance (alongM).
+// Each step's `distance` is the length from that maneuver to the next one.
+export function parseOsrmRoute(route) {
+  const geometry = (route?.geometry?.coordinates || []).map(([lon, lat]) => ({ lat, lon }));
+  const steps = [];
+  let alongM = 0;
+  for (const leg of route?.legs || []) {
+    for (const step of leg.steps || []) {
+      const [lon, lat] = step.maneuver?.location || [];
+      steps.push({
+        lat, lon,
+        type: step.maneuver?.type || "",
+        modifier: step.maneuver?.modifier || "",
+        name: step.name || "",
+        distance: step.distance || 0,
+        alongM,
+      });
+      alongM += step.distance || 0;
+    }
+  }
+  return {
+    geometry,
+    steps,
+    distance: route?.distance ?? alongM,
+    duration: route?.duration ?? 0,
+  };
+}
+
 export function turnArrow(modifier, type) {
   if (type === "arrive") return "🏁";
   switch (modifier) {
