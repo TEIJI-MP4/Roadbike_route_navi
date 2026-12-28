@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=26">
+<link rel="stylesheet" href="css/styles.css?v=27">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v26</span>
+  <span class="version-badge" title="アプリのバージョン">v27</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -184,8 +184,9 @@
     <ul id="saved-routes" class="list"></ul>
     <div class="toolbar">
       <button id="export-gpx-btn" class="btn">GPX書き出し</button>
-      <label class="btn file-btn">GPX読み込み<input id="import-gpx" type="file" accept=".gpx,application/gpx+xml" hidden></label>
+      <label class="btn file-btn">GPX読み込み<input id="import-gpx" type="file" hidden></label>
     </div>
+    <p class="note">GPXファイルが一覧に出てこないときは、ファイル選択画面の下の「ブラウズ」から「ダウンロード」や保存した場所を開いて探してください。Strava・Garminなどから書き出したGPXも読み込めます。</p>
     <p class="note">「リンクをコピー」で作る共有リンクには、ルートの経由地などがリンク自体に埋め込まれています。パソコンで作ったルートをスマホへ、スマホで作ったルートをパソコンへ、リンクを送るだけで開けます（アカウント不要）。ルートはサーバーに保存されませんが、<strong>リンクを知っている人は誰でもそのルートを見られます</strong>。自宅の近くが分かるルートは、送る相手に注意してください。</p>
   </section>
 
@@ -236,7 +237,7 @@
     <div id="ride-detail" class="hidden"></div>
     <div class="toolbar">
       <button id="export-json-btn" class="btn">全データをJSON書き出し</button>
-      <label class="btn file-btn">JSON読み込み<input id="import-json" type="file" accept=".json,application/json" hidden></label>
+      <label class="btn file-btn">JSON読み込み<input id="import-json" type="file" hidden></label>
     </div>
     <p class="note">履歴はこの端末のブラウザ内に保存されます。設定タブでログインして同期すると他の端末にも揃いますが、大事な記録はJSONでも書き出して保管してください。</p>
   </section>
@@ -287,7 +288,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v26</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v27</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -385,6 +386,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=26"></script>
+<script type="module" src="js/app.js?v=27"></script>
 </body>
 </html>

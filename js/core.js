@@ -432,20 +432,65 @@ export function toGpx({ name, points, track = false }) {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="roadbike-route-navi" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${esc(name)}</name></metadata>\n${body}\n</gpx>\n`;
 }
 
-// Minimal GPX reader (trkpt / rtept / wpt), enough for route import.
+// GPX reader for route import. Handles the shapes Strava / Garmin /
+// RideWithGPS actually export: trkpt (activity/course), rtept (route),
+// wpt-only files, namespace prefixes (<gpx:trkpt>), lon-before-lat
+// attribute order, single-quoted attributes, CDATA / entity-escaped
+// names, and <ele> with surrounding whitespace. Track points win over
+// route points win over waypoints, so course-point <wpt> entries that
+// some exporters sprinkle alongside a track do not pollute the route.
+const GPX_TAG = (name) => new RegExp(
+  `<(?:[\\w.-]+:)?${name}\\b([^>]*?)(?:/>|>([\\s\\S]*?)</(?:[\\w.-]+:)?${name}>)`, "g");
+const gpxAttr = (attrs, name) => {
+  const m = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs || "");
+  return m ? (m[1] ?? m[2]) : null;
+};
+const decodeXmlText = (t) => String(t ?? "")
+  .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+  .replace(/&(#x?[0-9a-fA-F]+|lt|gt|amp|apos|quot);/g, (m, e) => {
+    if (e[0] === "#") {
+      const code = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : m;
+    }
+    return { lt: "<", gt: ">", amp: "&", apos: "'", quot: '"' }[e] ?? m;
+  })
+  .trim();
+
+export function looksLikeGpx(text) {
+  return /<(?:[\w.-]+:)?gpx[\s>]/.test(String(text ?? "").slice(0, 65536));
+}
+
 export function parseGpx(text) {
-  const points = [];
-  const re = /<(?:trkpt|rtept|wpt)\b[^>]*\blat="([\d.-]+)"[^>]*\blon="([\d.-]+)"[^>]*>([\s\S]*?)<\/(?:trkpt|rtept|wpt)>|<(?:trkpt|rtept|wpt)\b[^>]*\blat="([\d.-]+)"[^>]*\blon="([\d.-]+)"[^>]*\/>/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    const lat = parseFloat(m[1] ?? m[4]);
-    const lon = parseFloat(m[2] ?? m[5]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-    const eleMatch = /<ele>([\d.-]+)<\/ele>/.exec(m[3] || "");
-    points.push({ lat, lon, ele: eleMatch ? parseFloat(eleMatch[1]) : undefined });
+  const src = String(text ?? "");
+  const collect = (tag) => {
+    const pts = [];
+    const re = GPX_TAG(tag);
+    let m;
+    while ((m = re.exec(src)) !== null) {
+      const lat = parseFloat(gpxAttr(m[1], "lat"));
+      const lon = parseFloat(gpxAttr(m[1], "lon"));
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+      const eleMatch = /<(?:[\w.-]+:)?ele>\s*([\d.+-]+)\s*<\/(?:[\w.-]+:)?ele>/.exec(m[2] || "");
+      pts.push({ lat, lon, ele: eleMatch ? parseFloat(eleMatch[1]) : undefined });
+    }
+    return pts;
+  };
+  const points = collect("trkpt").length ? collect("trkpt")
+    : collect("rtept").length ? collect("rtept") : collect("wpt");
+  // Prefer a track/route name over the first <name> in the file, which
+  // in some exports is a waypoint or author name.
+  let name = "";
+  for (const section of ["trk", "rte", "metadata"]) {
+    const sec = GPX_TAG(section).exec(src);
+    const nm = sec && /<(?:[\w.-]+:)?name>([\s\S]*?)<\/(?:[\w.-]+:)?name>/.exec(sec[2] || "");
+    if (nm && decodeXmlText(nm[1])) { name = decodeXmlText(nm[1]); break; }
   }
-  const nameMatch = /<name>([^<]*)<\/name>/.exec(text);
-  return { name: nameMatch ? nameMatch[1] : "", points };
+  if (!name) {
+    const nm = /<(?:[\w.-]+:)?name>([\s\S]*?)<\/(?:[\w.-]+:)?name>/.exec(src);
+    name = nm ? decodeXmlText(nm[1]) : "";
+  }
+  return { name, points, isGpx: looksLikeGpx(src) };
 }
 
 export function formatDistance(m) {

@@ -8,10 +8,10 @@ import {
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
-} from "./core.js?v=26";
-import { db, newId, getSetting, setSetting } from "./db.js?v=26";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=26";
-import { createSyncManager } from "./sync.js?v=26";
+} from "./core.js?v=27";
+import { db, newId, getSetting, setSetting } from "./db.js?v=27";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=27";
+import { createSyncManager } from "./sync.js?v=27";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -2261,10 +2261,25 @@ $("export-gpx-btn").addEventListener("click", () => {
 
 $("import-gpx").addEventListener("change", async (e) => {
   const file = e.target.files[0];
+  e.target.value = ""; // allow re-selecting the same file after an error
   if (!file) return;
-  const { name, points } = parseGpx(await file.text());
+  let parsed;
+  try {
+    parsed = parseGpx(await file.text());
+  } catch {
+    toast("ファイルを読めませんでした。GPXファイルを選んでください", 5000);
+    return;
+  }
+  const { name, points, isGpx } = parsed;
+  if (!isGpx || !points.length) {
+    toast(`「${file.name}」はGPXファイルではないようです。.gpx ファイルを選んでください`, 5000);
+    return;
+  }
   const inArea = points.filter(inTargetBbox);
-  if (inArea.length < 2) { toast("岐阜県・愛知県内のGPXポイントが見つかりませんでした"); return; }
+  if (inArea.length < 2) {
+    toast(`GPXは読めましたが、岐阜県・愛知県内のポイントが${inArea.length}件しかありませんでした（全${points.length}件）`, 5000);
+    return;
+  }
   snapshot();
   state.insertAtIndex = null;
   renderInsertMode();
@@ -2282,7 +2297,6 @@ $("import-gpx").addEventListener("change", async (e) => {
   renderRouteStats();
   map.fitBounds(routeLine.getBounds(), { padding: [30, 30], maxZoom: 17 });
   toast("GPXを読み込みました。必要なら「ルート計算」で道路に合わせ直せます");
-  e.target.value = "";
 });
 
 // ---------------- Navigation / free-ride recording ----------------
@@ -3064,11 +3078,25 @@ $("export-json-btn").addEventListener("click", async () => {
 
 $("import-json").addEventListener("change", async (e) => {
   const file = e.target.files[0];
+  e.target.value = ""; // allow re-selecting the same file after an error
   if (!file) return;
+  let data;
   try {
-    const data = JSON.parse(await file.text());
-    for (const store of ["routes", "rides", "checks"]) {
-      const imported = (data[store] || []).filter((row) => row && row.id);
+    data = JSON.parse(await file.text());
+  } catch {
+    toast(`「${file.name}」はJSONファイルではないようです。このアプリで書き出したバックアップJSONを選んでください`, 5000);
+    return;
+  }
+  const stores = ["routes", "rides", "checks"];
+  if (!data || typeof data !== "object" || !stores.some((k) => Array.isArray(data[k]))) {
+    toast("このJSONにはルート・履歴・歩道チェックのデータが入っていませんでした", 5000);
+    return;
+  }
+  try {
+    let count = 0;
+    for (const store of stores) {
+      const imported = (Array.isArray(data[store]) ? data[store] : []).filter((row) => row && row.id);
+      count += imported.length;
       const merged = mergeSyncRecords(await db.all(store), imported);
       for (const row of merged) await db.put(store, row);
     }
@@ -3077,11 +3105,10 @@ $("import-json").addEventListener("change", async (e) => {
     renderChecks();
     renderSavedRoutes();
     renderHistory();
-    toast("読み込みました");
+    toast(`読み込みました（${count}件）`);
   } catch {
-    toast("JSONを読み込めませんでした");
+    toast("JSONを読み込めませんでした", 5000);
   }
-  e.target.value = "";
 });
 
 // ---------------- Settings / data indicator ----------------
