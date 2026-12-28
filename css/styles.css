@@ -778,7 +778,7 @@ body.nav-active .access-legend { display: none; }
 .ride-track-map {
   width: 100%; height: clamp(280px, 58vw, 430px);
   border: 1px solid var(--line); border-radius: 16px;
-  overflow: hidden; background: #eef6f8;
+  overflow: hidden; background: #edf3f6; /* same as #map */
   box-shadow: 0 1px 5px rgba(38,80,105,.14);
   z-index: 0;
 }

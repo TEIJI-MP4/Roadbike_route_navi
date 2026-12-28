@@ -9,10 +9,11 @@ import {
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
   HeadingSmoother, unwrapAngleDeg, navZoomForSpeed, headingUpCenter,
-} from "./core.js?v=29";
-import { db, newId, getSetting, setSetting } from "./db.js?v=29";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=29";
-import { createSyncManager } from "./sync.js?v=29";
+  modernizeMapStyle, basemapChoiceFor,
+} from "./core.js?v=30";
+import { db, newId, getSetting, setSetting } from "./db.js?v=30";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=30";
+import { createSyncManager } from "./sync.js?v=30";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -203,385 +204,6 @@ let rideDetailStyleName = null;
 let rideDetailMapGeneration = 0;
 let rideDetailTrackData = null;
 
-function modernizeMapStyle(style, pale = false) {
-  const out = JSON.parse(JSON.stringify(style));
-  delete out.sources?.ne2_shaded;
-  out.layers = (out.layers || []).filter((layer) => layer.id !== "natural_earth" &&
-    layer.id !== "highway-shield-us-interstate" && layer.id !== "road_shield_us");
-  const setPaint = (layer, key, value) => {
-    layer.paint = layer.paint || {};
-    layer.paint[key] = value;
-  };
-  const setLayout = (layer, key, value) => {
-    layer.layout = layer.layout || {};
-    layer.layout[key] = value;
-  };
-  const cloneLayer = (template, id, changes = {}) => {
-    if (!template) return null;
-    const layer = JSON.parse(JSON.stringify(template));
-    layer.id = id;
-    Object.assign(layer, changes);
-    return layer;
-  };
-  // Smooth zoom interpolation from [[zoom, value], …] stops. Used for road
-  // widths / opacities so lines grow gradually instead of jumping (and so
-  // casings stay thin and pale while zoomed out).
-  const zoomStops = (stops) => {
-    const last = stops[stops.length - 1];
-    const capped = last[0] < 24 ? [...stops, [24, last[1]]] : stops;
-    return ["interpolate", ["linear"], ["zoom"],
-      ...capped.flatMap(([zoom, value]) => [zoom, value])];
-  };
-  const fadeIn = (startZoom, from, to, span = 0.8) =>
-    zoomStops([[startZoom, from], [startZoom + span, to]]);
-  const delayLayer = (layer, minzoom) => {
-    layer.minzoom = Math.max(layer.minzoom || 0, minzoom);
-  };
-
-  // Land-use classes the stock styles do not draw (commercial / retail /
-  // industrial / farmland …), cloned from the residential fill so the
-  // source and geometry filter stay valid for both Liberty and Positron.
-  const residential = out.layers.find((l) => l.id === "landuse_residential" && l.type === "fill");
-  if (residential) {
-    const extras = [
-      ["landuse_commercial", "landuse", ["commercial", "retail"], "#fdf6df"],
-      ["landuse_industrial", "landuse", ["industrial", "railway", "construction"], "#f2efe6"],
-      ["landcover_farmland", "landcover", ["farmland"], "#fbf3d9"],
-    ].map(([id, sourceLayer, classes, color]) => {
-      const layer = cloneLayer(residential, id, {
-        "source-layer": sourceLayer,
-        filter: ["all",
-          ["match", ["geometry-type"], ["MultiPolygon", "Polygon"], true, false],
-          ["match", ["get", "class"], classes, true, false]],
-        paint: { "fill-color": color, "fill-opacity": 0.9 },
-      });
-      delete layer.minzoom;
-      return layer;
-    }).filter(Boolean);
-    out.layers.splice(out.layers.indexOf(residential) + 1, 0, ...extras);
-  }
-
-  // Railway line names along the line (e.g. 名鉄小牧線 in the reference),
-  // cloned from the major-road name layer.
-  const majorName = out.layers.find((l) => l.id === "highway-name-major" && l.type === "symbol");
-  if (majorName && !out.layers.some((l) => l.id === "railway-name")) {
-    const railway = cloneLayer(majorName, "railway-name", {
-      minzoom: 11.5,
-      filter: ["all",
-        ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
-        ["match", ["get", "class"], ["rail", "transit"], true, false]],
-    });
-    out.layers.splice(out.layers.indexOf(majorName), 0, railway);
-  }
-
-  // Road-number shields split by network so they can be drawn like the
-  // reference: prefectural = blue hexagon, national = blue rounded plate,
-  // expressway = green plate. The plate images are generated locally and
-  // registered through styleimagemissing (see addVectorBaseMap), because
-  // the stock sprite shields are white/grey. Municipal refs are hidden.
-  const shieldTemplate = out.layers.find((l) => l.id === "highway-shield-non-us" && l.type === "symbol");
-  if (shieldTemplate) {
-    const network = ["coalesce", ["get", "route_1_network"], ""];
-    const isNational = ["any",
-      ["==", network, "JP:national"],
-      ["in", "国道", ["coalesce", ["get", "name"], ""]]];
-    const isExpressway = ["any",
-      ["==", ["get", "class"], "motorway"],
-      [">=", ["index-of", "expressway", network], 0],
-      ["==", ["slice", ["coalesce", ["get", "ref"], ""], 0, 1], "E"]];
-    const shieldLayer = (id, iconPrefix, minzoom, condition) => {
-      const layer = cloneLayer(shieldTemplate, id, { minzoom });
-      layer.filter = ["all",
-        ["<=", ["get", "ref_length"], 6],
-        ["match", ["geometry-type"], ["LineString", "MultiLineString"], true, false],
-        condition];
-      setLayout(layer, "icon-image", ["concat", iconPrefix, ["to-string", ["get", "ref_length"]]]);
-      setLayout(layer, "symbol-placement", ["step", ["zoom"], "point", 11, "line"]);
-      setLayout(layer, "symbol-spacing", 300);
-      setLayout(layer, "text-font", ["Noto Sans Bold"]);
-      setLayout(layer, "text-size", ["interpolate", ["linear"], ["zoom"], 10, 10, 14, 11.5, 18, 12.5, 19, 13]);
-      setLayout(layer, "text-padding", 2);
-      setLayout(layer, "icon-padding", 2);
-      setPaint(layer, "text-color", "#ffffff");
-      setPaint(layer, "text-halo-color", "rgba(255,255,255,0)");
-      setPaint(layer, "text-halo-width", 0);
-      return layer;
-    };
-    const shields = [
-      shieldLayer("jp-shield-prefectural", "jp-pref-shield-", 10, ["all",
-        ["!", isNational], ["!", isExpressway],
-        ["match", ["get", "class"], ["primary", "secondary", "tertiary", "trunk"], true, false],
-        ["any",
-          ["==", ["index-of", "JP:prefectural", network], 0],
-          ["<=", ["get", "ref_length"], 3]]]),
-      shieldLayer("jp-shield-national", "jp-national-shield-", 10,
-        ["all", isNational, ["!", isExpressway]]),
-      shieldLayer("jp-shield-expressway", "jp-expressway-shield-", 8, isExpressway),
-    ];
-    out.layers.splice(out.layers.indexOf(shieldTemplate), 1, ...shields);
-  }
-
-  // Neighbourhood labels (町名・丁目) are dense in Japanese cities and make
-  // the map look speckled when zoomed out, so split them out of label_other
-  // and only show them once sufficiently zoomed in (see the label branch).
-  const labelOther = out.layers.find((l) => l.id === "label_other" && l.type === "symbol");
-  if (labelOther && !out.layers.some((l) => l.id === "label_neighbourhood")) {
-    const neighbourhoodClasses = ["neighbourhood", "suburb", "quarter"];
-    const neighbourhood = cloneLayer(labelOther, "label_neighbourhood", {
-      minzoom: 14.8,
-      filter: ["match", ["get", "class"], neighbourhoodClasses, true, false],
-    });
-    labelOther.filter = ["all", labelOther.filter,
-      ["match", ["get", "class"], neighbourhoodClasses, false, true]];
-    out.layers.splice(out.layers.indexOf(labelOther) + 1, 0, neighbourhood);
-  }
-
-  for (const layer of out.layers) {
-    const id = layer.id || "";
-    // Japanese labels first. OpenFreeMap serves Noto Sans Regular / Bold /
-    // Italic glyphs (verified incl. Japanese ranges); the reference uses a
-    // clean gothic, so drop the italic faces for place/POI/water labels.
-    const textField = layer.layout?.["text-field"];
-    if (textField && JSON.stringify(textField).includes('"name"') && !id.includes("shield")) {
-      layer.layout["text-field"] = ["coalesce", ["get", "name:ja"], ["get", "name"], ["get", "name_en"]];
-    }
-    if (id.startsWith("highway-name")) {
-      const routeIs = (network) => ["any",
-        ...[1, 2, 3].map((n) => ["==", ["get", `route_${n}_network`], network])];
-      const englishRouteName = ["any",
-        ["in", "Rte", ["coalesce", ["get", "name"], ""]],
-        ["in", "Route", ["coalesce", ["get", "name"], ""]]];
-      layer.layout["text-field"] = ["case",
-        ["all", ["has", "name:ja"], ["!=", ["get", "name:ja"], ""]], ["get", "name:ja"],
-        ["all", routeIs("JP:national"), ["has", "ref"], englishRouteName],
-          ["concat", "国道", ["to-string", ["get", "ref"]], "号"],
-        ["all", routeIs("JP:prefectural"), ["has", "ref"], englishRouteName],
-          ["concat", "県道", ["to-string", ["get", "ref"]], "号"],
-        ["coalesce", ["get", "name"], ["get", "name_en"]]];
-    }
-    if (layer.type === "symbol" && textField) {
-      const bold = id.includes("shield") || id === "label_city_capital" || id.startsWith("label_country");
-      setLayout(layer, "text-font", [bold ? "Noto Sans Bold" : "Noto Sans Regular"]);
-      delete layer.layout["text-transform"];
-      if (layer.layout["text-letter-spacing"] !== undefined) {
-        setLayout(layer, "text-letter-spacing", id.includes("water") ? 0.08 : 0.01);
-      }
-    }
-    // NOTE: guard every paint property by layer type. Setting e.g.
-    // line-color on the symbol layer "waterway_line_label" makes MapLibre
-    // reject the whole style and the map renders blank.
-    if (id === "background" && layer.type === "background") {
-      setPaint(layer, "background-color", pale ? "#f7f7f4" : "#f4f4f1");
-    } else if (id === "water" && layer.type === "fill") {
-      setPaint(layer, "fill-color", pale ? "#b7e2f5" : "#9fd8f2");
-    } else if (id.startsWith("waterway") && layer.type === "line") {
-      setPaint(layer, "line-color", "#7fc7e8");
-      setLayout(layer, "line-cap", "round");
-      setLayout(layer, "line-join", "round");
-    } else if ((id === "park" || id.includes("wood")) && layer.type === "fill") {
-      // Mountains / forest / parks: pale mint green like the reference.
-      setPaint(layer, "fill-color", "#c9f2d8");
-      setPaint(layer, "fill-opacity", 1);
-      setPaint(layer, "fill-outline-color", "#b9e8cb");
-    } else if (id === "park_outline" && layer.type === "line") {
-      setPaint(layer, "line-color", "#a8dfbc");
-      setLayout(layer, "line-cap", "round");
-      setLayout(layer, "line-join", "round");
-    } else if ((id.includes("grass") || id.includes("cemetery") || id.includes("wetland")) && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#dcf6df");
-      setPaint(layer, "fill-opacity", 0.95);
-    } else if ((id.includes("pitch") || id.includes("landuse_track")) && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#c9f2d8");
-    } else if (id.includes("sand") && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#f7efcf");
-    } else if (id.includes("residential") && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#f1f1ee");
-    } else if (id.includes("hospital") && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#fdeef2");
-    } else if (id.includes("school") && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#f7f3d9");
-    } else if (id.startsWith("aeroway") && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#eef0ee");
-    } else if (id === "road_area_pattern" && layer.type === "fill") {
-      setPaint(layer, "fill-color", "#ffffff");
-    } else if (id.startsWith("building")) {
-      // Buildings turn into speckles at low zoom: hide them until the map
-      // is zoomed well in, then fade in a flat, outline-free pale fill as
-      // a landmark cue only.
-      if (layer.type === "fill") {
-        delayLayer(layer, 15.5);
-        setPaint(layer, "fill-color", "#e9eae7");
-        if (layer.paint) delete layer.paint["fill-outline-color"];
-        setPaint(layer, "fill-opacity", fadeIn(15.5, 0, 0.55, 1));
-      } else if (layer.type === "fill-extrusion") {
-        delayLayer(layer, 16.5);
-        setPaint(layer, "fill-extrusion-color", "#e6e8e5");
-        setPaint(layer, "fill-extrusion-opacity", fadeIn(16.5, 0, 0.3, 0.5));
-      }
-    } else if (id.startsWith("boundary") && layer.type === "line") {
-      setPaint(layer, "line-color", "#b6c4ce");
-      setLayout(layer, "line-cap", "round");
-      setLayout(layer, "line-join", "round");
-    } else if (layer.type === "line" &&
-        (id.includes("road_") || id.includes("bridge_") || id.includes("tunnel_") ||
-         id.startsWith("highway_") || id.startsWith("railway") ||
-         id.startsWith("aeroway"))) {
-      // Round caps/joins everywhere, and hold the fine road classes back
-      // until higher zooms: at low zoom their dense white lines + casings
-      // are what made the map look rough and speckled. Widths grow by
-      // smooth zoom interpolation, and casings stay thin/pale while
-      // zoomed out (roughly Google Maps density).
-      setLayout(layer, "line-cap", "round");
-      setLayout(layer, "line-join", "round");
-      const casing = id.includes("casing");
-      const subtle = id.includes("subtle");
-      let color = null;
-      let minzoom = null;
-      let dash = null;
-      let widths = null; // [casing stops, fill stops]
-      let casingOpacity = null;
-      let fillOpacity = null;
-      if (id.includes("rail")) {
-        // Railways must read as railways at a glance, not as wide pale
-        // roads: dark line with a white dashed centre (sleeper ticks).
-        // This branch must come first — ids like road_major_rail also
-        // contain "major" and would otherwise get trunk-road widths.
-        const ticks = id.includes("hatching") || id.includes("dash");
-        const tunnelRail = id.includes("tunnel");
-        color = ticks ? "#ffffff" : tunnelRail ? "#78909c" : "#37474f";
-        minzoom = id.includes("transit") || id.includes("service") ? 13 : 10.5;
-        widths = ticks
-          ? [[[10.5, 0.7], [12, 1], [14, 1.5], [16, 2.2], [18, 3.2], [19, 4.2]],
-             [[10.5, 0.7], [12, 1], [14, 1.5], [16, 2.2], [18, 3.2], [19, 4.2]]]
-          : [[[10.5, 1.2], [12, 1.7], [14, 2.5], [16, 3.6], [18, 5.2], [19, 6.8]],
-             [[10.5, 1.2], [12, 1.7], [14, 2.5], [16, 3.6], [18, 5.2], [19, 6.8]]];
-        dash = ticks ? [1.6, 1.6] : tunnelRail ? [2.5, 2] : null;
-        fillOpacity = ticks ? 0.95 : 0.92;
-      } else if (id.includes("path") || id.includes("pedestrian")) {
-        color = casing ? "#d7e0e6" : "#c8d3da";
-        minzoom = 14.5;
-        widths = [[[14.5, 1.3], [15, 1.7], [16, 2.5], [17, 3.8], [18, 5.1], [19, 6.9]],
-                  [[14.5, 0.7], [15, 1], [16, 1.7], [17, 2.8], [18, 3.8], [19, 5.1]]];
-        casingOpacity = fadeIn(14.5, 0.25, 0.5);
-        fillOpacity = 0.8;
-      } else if (id.includes("service") || id.includes("track")) {
-        color = casing ? "#d3dde4" : "#ffffff";
-        minzoom = 14.5;
-        widths = [[[14.5, 1.2], [15, 1.8], [16, 3], [17, 5], [18, 6.8], [19, 9.2]],
-                  [[14.5, 0.7], [15, 1.1], [16, 2.2], [17, 4], [18, 5.4], [19, 7.3]]];
-        casingOpacity = fadeIn(14.5, 0.3, 0.55);
-        fillOpacity = fadeIn(14.5, 0.75, 1);
-      } else if (id.includes("minor") || id.includes("street")) {
-        color = casing ? "#c7d2da" : "#ffffff";
-        minzoom = 13.5;
-        widths = [[[13.5, 1.4], [14, 2.4], [15, 3.8], [16, 6], [17, 9], [18, 12.2], [19, 16.5]],
-                  [[13.5, 0.8], [14, 1.5], [15, 2.8], [16, 4.8], [17, 7.5], [18, 10.1], [19, 13.7]]];
-        casingOpacity = fadeIn(13.5, 0, 0.65, 1.2);
-        fillOpacity = fadeIn(13.5, 0.55, 1, 1);
-      } else if (id.includes("link")) {
-        color = casing ? "#a7bccb" : "#dbe7f0";
-        minzoom = 12.5;
-        widths = [[[12.5, 1.6], [13, 2.2], [14, 3.2], [15, 4.6], [16, 7], [17, 10], [18, 13.5], [19, 18.2]],
-                  [[12.5, 0.8], [13, 1.3], [14, 2.2], [15, 3.5], [16, 5.7], [17, 8.5], [18, 11.5], [19, 15.5]]];
-        casingOpacity = fadeIn(12.5, 0.45, 0.75, 1.5);
-      } else if (id.includes("secondary") || id.includes("tertiary")) {
-        color = casing ? "#a7bccb" : "#c9d8e3";
-        widths = [[[9, 1.6], [11, 2.2], [13, 3.2], [14, 4.4], [15, 6.2], [16, 8.8], [17, 12.5], [18, 16.9], [19, 22.8]],
-                  [[9, 0.9], [11, 1.4], [13, 2.3], [14, 3.3], [15, 4.9], [16, 7.3], [17, 10.8], [18, 14.6], [19, 19.7]]];
-        casingOpacity = zoomStops([[9, 0.5], [14, 0.85]]);
-      } else if (id.includes("motorway")) {
-        color = casing ? "#87a3ba" : "#a9c0d4";
-        widths = [[[6, 1.2], [8, 1.9], [10, 2.8], [12, 4.3], [14, 6.8], [15, 9.2], [16, 12.5], [17, 16.5], [18, 22.3], [19, 30.1]],
-                  [[6, 0.7], [8, 1.2], [10, 2], [12, 3.3], [14, 5.4], [15, 7.6], [16, 10.7], [17, 14.5], [18, 19.6], [19, 26.4]]];
-        casingOpacity = zoomStops([[6, 0.6], [14, 0.9]]);
-      } else if (id.includes("trunk") || id.includes("primary") || id.includes("major")) {
-        color = casing ? "#8fa6ba" : subtle ? "#cbd9e4" : "#aec2d3";
-        widths = [[[8, 1.7], [10, 2.5], [12, 3.9], [14, 6.2], [15, 8.4], [16, 11.5], [17, 15.5], [18, 20.9], [19, 28.3]],
-                  [[8, 1], [10, 1.7], [12, 2.9], [14, 4.8], [15, 6.8], [16, 9.7], [17, 13.5], [18, 18.2], [19, 24.6]]];
-        casingOpacity = zoomStops([[8, 0.6], [14, 0.9]]);
-      } else if (id.includes("pier")) {
-        color = "#d3dde4";
-        minzoom = 15;
-      } else if (id.startsWith("aeroway")) {
-        color = "#e3e7e4";
-        minzoom = 12;
-        fillOpacity = 0.8;
-      }
-      if (color) setPaint(layer, "line-color", pale && !casing && color !== "#ffffff" && !id.includes("rail") ? "#d3e0ea" : color);
-      if (minzoom !== null) { delayLayer(layer, minzoom); if (id.includes("rail")) layer.minzoom = minzoom; }
-      if (widths) setPaint(layer, "line-width", zoomStops(widths[casing || subtle ? 0 : 1]));
-      if (dash) setPaint(layer, "line-dasharray", dash);
-      else if (id.includes("rail") && layer.paint) delete layer.paint["line-dasharray"];
-      const opacity = subtle ? 0.3 : casing ? casingOpacity : fillOpacity;
-      if (opacity !== null && opacity !== undefined) setPaint(layer, "line-opacity", opacity);
-    } else if (layer.type === "symbol") {
-      if (id.includes("shield")) {
-        // Colours/spacing already set when the shield layers were built.
-      } else if (id.startsWith("highway-name") || id === "railway-name") {
-        const major = id === "highway-name-major" || id === "railway-name";
-        layer.minzoom = id === "highway-name-major" ? 11.5
-          : id === "railway-name" ? 11.5
-          : id === "highway-name-minor" ? 14.5 : 15.5;
-        setLayout(layer, "symbol-placement", "line");
-        setLayout(layer, "symbol-spacing", major ? 340 : 280);
-        setLayout(layer, "text-rotation-alignment", "map");
-        setLayout(layer, "text-size",
-          ["interpolate", ["linear"], ["zoom"], 11, 11, 14, 12.5, 16, 13.5, 19, 14.5]);
-        setLayout(layer, "text-padding", 2);
-        setPaint(layer, "text-color", id === "railway-name" ? "#546e7a" : "#5b6b76");
-        setPaint(layer, "text-halo-color", "#ffffff");
-        setPaint(layer, "text-halo-width", 1.6);
-        setPaint(layer, "text-halo-blur", 0.5);
-      } else if (id.includes("water")) {
-        setPaint(layer, "text-color", "#5b9bc4");
-        setPaint(layer, "text-halo-color", "rgba(255,255,255,.85)");
-        setPaint(layer, "text-halo-width", 1.4);
-      } else if (id.startsWith("poi")) {
-        if (id === "poi_r1") layer.minzoom = 14;
-        if (id === "poi_r7") layer.minzoom = 15;
-        if (id === "poi_r20") layer.minzoom = 16.5;
-        setLayout(layer, "text-size", 12.5);
-        setPaint(layer, "text-color", id === "poi_transit" ? "#46657a" : "#5f6b73");
-        setPaint(layer, "text-halo-color", "#ffffff");
-        setPaint(layer, "text-halo-width", 1.5);
-        setPaint(layer, "text-halo-blur", 0.5);
-      } else if (id.startsWith("label_") || id === "airport") {
-        if (id === "label_neighbourhood") {
-          // 町名・丁目: only once zoomed in, with wide collision padding
-          // so they stay sparse instead of speckling the map.
-          layer.minzoom = 14.8;
-          setLayout(layer, "text-size", zoomStops([[14.8, 10.5], [16, 11.5], [17, 12], [19, 12.5]]));
-          setLayout(layer, "text-padding", 10);
-        } else if (id === "label_other") {
-          layer.minzoom = Math.max(layer.minzoom || 0, 11.5);
-          setLayout(layer, "text-padding", 6);
-        } else if (id === "label_village") {
-          setLayout(layer, "text-padding", 6);
-        }
-        setPaint(layer, "text-color",
-          id.startsWith("label_city") || id.startsWith("label_town") ? "#455a64" : "#546e7a");
-        setPaint(layer, "text-halo-color", "rgba(255,255,255,.95)");
-        setPaint(layer, "text-halo-width", 1.6);
-        setPaint(layer, "text-halo-blur", 0.5);
-      } else if (!id.includes("arrow")) {
-        setPaint(layer, "text-color", "#5f6b73");
-        setPaint(layer, "text-halo-color", "rgba(255,255,255,.92)");
-        setPaint(layer, "text-halo-width", 1.4);
-      }
-    }
-  }
-  // Safety net: never leave a stock (white/grey sprite) shield layer or a
-  // building outline behind, whatever the upstream style contains.
-  out.layers = out.layers.filter((layer) =>
-    !(layer.id.includes("shield") && !layer.id.startsWith("jp-shield")));
-  for (const layer of out.layers) {
-    if ((layer.id.startsWith("building") || layer["source-layer"] === "building") && layer.paint) {
-      delete layer.paint["fill-outline-color"];
-    }
-  }
-  return out;
-}
-
 // Locally drawn road-shield plates (blue hexagon / blue rounded / green
 // rounded, each with a white edge), registered on demand when MapLibre
 // asks for a jp-*-shield-N image that is not in the sprite.
@@ -616,18 +238,33 @@ function drawShieldImage(kind, refLength) {
   return { width: canvas.width, height: canvas.height, data: ctx.getImageData(0, 0, canvas.width, canvas.height).data };
 }
 async function loadMapStyle(name) {
-  if (mapStyleCache.has(name)) return mapStyleCache.get(name);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const res = await fetch(MAP_STYLE_URLS[name], { signal: controller.signal });
-    if (!res.ok) throw new Error(`map style ${res.status}`);
-    const style = modernizeMapStyle(await res.json(), name === "pale");
-    mapStyleCache.set(name, style);
-    return style;
-  } finally {
-    clearTimeout(timer);
+  // Cache the recoloured template, but hand each GL map its own deep copy:
+  // the main map and the ride-detail map run side by side, and sharing one
+  // style object between two MapLibre maps lets one map's internal state
+  // leak into the other.
+  if (!mapStyleCache.has(name)) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const res = await fetch(MAP_STYLE_URLS[name], { signal: controller.signal });
+      if (!res.ok) throw new Error(`map style ${res.status}`);
+      const style = modernizeMapStyle(await res.json(), name === "pale");
+      // A single invalid paint property (e.g. line-color on a symbol
+      // layer) makes MapLibre reject the whole style and blank the map,
+      // so validate the transformed style before it reaches a map.
+      const validate = window.maplibregl?.validateStyleMin;
+      if (typeof validate === "function") {
+        const errors = validate(style);
+        if (errors?.length) {
+          throw new Error(`map style invalid: ${errors[0]?.message || errors.length}`);
+        }
+      }
+      mapStyleCache.set(name, style);
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return JSON.parse(JSON.stringify(mapStyleCache.get(name)));
 }
 
 // Basemap watchdog: never leave a blank map. If the vector map does not
@@ -671,6 +308,18 @@ function createVectorBaseLayer(style) {
   });
 }
 
+// One basemap builder for every map in the app (route creation and the
+// past-ride detail), so colours can never differ between them. `choice`
+// comes from basemapChoiceFor() in core.js.
+async function createBasemapLayer(choice) {
+  if (choice.kind === "raster") {
+    return { layer: createRasterBaseLayer(), kind: "raster", styleName: null };
+  }
+  if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
+  const style = await loadMapStyle(choice.styleName);
+  return { layer: createVectorBaseLayer(style), kind: "vector", styleName: choice.styleName };
+}
+
 function attachShieldImages(glMap) {
   // Supply the locally drawn shield plates when the style asks for them.
   glMap.on("styleimagemissing", (e) => {
@@ -690,41 +339,44 @@ function addRasterFallback(reason) {
   if (reason) toast(reason);
 }
 
-// Resolves true once the GL map has rendered (idle), false on error/timeout.
-function watchGlMap(glMap, isCurrent = () => true) {
+// Resolves "ok" once the GL map has rendered (idle), "error" on a load
+// error before the first render, "timeout" if tiles are merely slow, and
+// "stale" if the layer was replaced meanwhile. Callers decide whether a
+// timeout means raster fallback (main map) or keep waiting (detail map,
+// where swapping to raster would change the colours the user sees).
+function watchGlMap(glMap, isCurrent = () => true, timeoutMs = MAP_LOAD_TIMEOUT_MS) {
   return new Promise((resolve) => {
     let done = false;
-    const finish = (ok) => { if (!done) { done = true; clearTimeout(timer); resolve(ok); } };
-    const timer = setTimeout(() => finish(false), MAP_LOAD_TIMEOUT_MS);
-    glMap.once("idle", () => finish(true));
+    const finish = (result) => { if (!done) { done = true; clearTimeout(timer); resolve(result); } };
+    const timer = setTimeout(() => finish("timeout"), timeoutMs);
+    glMap.once("idle", () => finish("ok"));
     glMap.on("error", (e) => {
       console.warn("basemap", e?.error?.message || e);
       // Errors before the first render (invalid style, source failure)
       // mean a blank map: fail fast. Later tile hiccups are tolerated.
-      if (!glMap.loaded()) finish(false);
+      if (!glMap.loaded()) finish("error");
     });
     // A replaced layer must not resolve the new layer's watchdog.
     const stale = setInterval(() => {
-      if (!isCurrent()) { clearInterval(stale); finish(true); }
+      if (!isCurrent()) { clearInterval(stale); finish("stale"); }
       if (done) clearInterval(stale);
     }, 500);
   });
 }
 
 async function addVectorBaseMap(name = mapStyleName) {
-  if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
-  const style = await loadMapStyle(name);
+  const { layer } = await createBasemapLayer({ kind: "vector", styleName: name });
   const generation = ++baseGeneration;
   removeBaseLayer();
-  baseLayer = createVectorBaseLayer(style).addTo(map);
+  baseLayer = layer.addTo(map);
   baseKind = "vector";
   mapStyleName = name;
   const glMap = baseLayer.getMaplibreMap?.();
   if (!glMap) throw new Error("MapLibre map unavailable");
   attachShieldImages(glMap);
-  const ok = await watchGlMap(glMap, () => generation === baseGeneration);
+  const result = await watchGlMap(glMap, () => generation === baseGeneration);
   if (generation !== baseGeneration) return; // superseded while loading
-  if (!ok) {
+  if (result === "error" || result === "timeout") {
     addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
     return;
   }
@@ -3122,28 +2774,36 @@ async function addRideDetailBaseMap(generation) {
     rideDetailStyleName = null;
     rideDetailBaseLayer.bringToBack();
   };
-  // Mirror the main map's current choice: standard/pale vector, or the
-  // raster fallback. The track is already drawn, so a slow style fetch
-  // never leaves the detail looking empty.
-  if (baseKind === "raster") {
+  // Mirror the main map's current choice through the same basemap builder
+  // (standard/pale vector with the shared recolouring, or raster when the
+  // main map is on raster), so the detail colours match the route map.
+  // The track is already drawn, so a slow style fetch never leaves the
+  // detail looking empty.
+  const choice = basemapChoiceFor(baseKind, mapStyleName);
+  if (choice.kind === "raster") {
     addRaster();
     return;
   }
   try {
-    if (!L.maplibreGL || !window.maplibregl) throw new Error("MapLibre unavailable");
-    const style = await loadMapStyle(mapStyleName);
+    const { layer, styleName } = await createBasemapLayer(choice);
     if (!isCurrent()) return;
-    const layer = createVectorBaseLayer(style).addTo(detailMap);
-    rideDetailBaseLayer = layer;
+    rideDetailBaseLayer = layer.addTo(detailMap);
     rideDetailBaseKind = "vector";
-    rideDetailStyleName = mapStyleName;
-    layer.bringToBack();
-    const glMap = layer.getMaplibreMap?.();
+    rideDetailStyleName = styleName;
+    rideDetailBaseLayer.bringToBack();
+    const glMap = rideDetailBaseLayer.getMaplibreMap?.();
     if (!glMap) throw new Error("MapLibre map unavailable");
     attachShieldImages(glMap);
-    const ok = await watchGlMap(glMap, isCurrent);
+    // Slow tiles must not silently swap the detail to the differently
+    // coloured raster map (the whole-ride view often needs tiles the
+    // main map has not cached): only a real load error falls back, and
+    // the wait is longer than the main map's watchdog.
+    const result = await watchGlMap(glMap, isCurrent, 20000);
     if (!isCurrent()) return;
-    if (!ok) addRaster();
+    if (result === "error") addRaster();
+    else if (result === "timeout") {
+      console.warn("Ride detail basemap tiles are slow; keeping vector map");
+    }
   } catch (err) {
     console.warn("Ride detail basemap unavailable; using raster fallback", err);
     addRaster();
@@ -3180,6 +2840,8 @@ function initRideDetailMap(trackData) {
     minZoom: 8,
     maxZoom: 19,
     zoomControl: true,
+    zoomSnap: 0.5,
+    zoomDelta: 0.5,
     scrollWheelZoom: false, // page scrolling stays predictable on desktop
   });
   rideDetailMap = detailMap;
