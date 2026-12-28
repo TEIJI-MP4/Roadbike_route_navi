@@ -1603,11 +1603,28 @@ export function touchSyncRecord(record, now = new Date()) {
 // minor streets, railway styling, Noto Sans labels, blue/green shields).
 // It lives in core.js (pure, no DOM) so tests can pin the colours and the
 // two maps can never drift apart again. `pale` is the 淡色 variant.
-export function basemapChoiceFor(baseKind, styleName) {
-  // Mirror the main map's current layer choice on the detail map:
-  // raster fallback stays raster; vector keeps standard/pale.
-  if (baseKind === "raster") return { kind: "raster", styleName: null };
+export function basemapChoiceFor(baseKind, styleName, rasterExplicit = false) {
+  // Mirror the main map's layer choice on the detail map, but only when
+  // the user actually picked the raster layer. If the main map merely
+  // fell back to raster (slow tiles / a transient error), the detail map
+  // still tries the recoloured vector map first, so it shows the same
+  // mint-green / light-blue colours as the route-creation map (v32).
+  if (baseKind === "raster" && rasterExplicit) return { kind: "raster", styleName: null };
   return { kind: "vector", styleName: styleName === "pale" ? "pale" : "standard" };
+}
+
+// Decide whether a MapLibre "error" event means the basemap cannot render
+// at all (v32). MapLibre reports every failed tile / glyph / sprite the
+// same way, and `loaded()` stays false until the first idle, so treating
+// any pre-idle error as fatal silently swapped the detail map to the
+// differently coloured raster map after a single tile hiccup. Only an
+// error with no source/tile attached before the style has loaded (invalid
+// style, WebGL/context failure) is fatal; source and tile errors just
+// leave that tile blank and the rest of the map still draws.
+export function glBasemapErrorIsFatal({ styleLoaded = false, sourceId = null, tile = null } = {}) {
+  if (styleLoaded) return false;
+  if (sourceId || tile) return false;
+  return true;
 }
 
 export function modernizeMapStyle(style, pale = false) {

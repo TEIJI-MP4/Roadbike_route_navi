@@ -1,18 +1,18 @@
 // Service worker: app-shell caching + bounded cache of map tiles actually viewed.
 // It never prefetches or bulk-downloads tiles (OpenStreetMap tile policy).
-const SHELL_CACHE = "shell-v31";
+const SHELL_CACHE = "shell-v32";
 const TILE_CACHE = "tiles-v6";
 const TILE_CACHE_MAX = 400; // ~400 tiles is roughly 6-12 MB depending on area
 
 const SHELL_FILES = [
   "./",
   "./index.html",
-  "./css/styles.css?v=31",
-  "./js/app.js?v=31",
-  "./js/core.js?v=31",
-  "./js/db.js?v=31",
-  "./js/api.js?v=31",
-  "./js/sync.js?v=31",
+  "./css/styles.css?v=32",
+  "./js/app.js?v=32",
+  "./js/core.js?v=32",
+  "./js/db.js?v=32",
+  "./js/api.js?v=32",
+  "./js/sync.js?v=32",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -97,7 +97,7 @@ self.addEventListener("fetch", (event) => {
   if (isShell || isCdn) {
     event.respondWith(
       caches.open(SHELL_CACHE).then(async (cache) => {
-        // Exact-URL match only: "?v=31" assets must never be answered with a
+        // Exact-URL match only: "?v=32" assets must never be answered with a
         // cached unversioned (old) file. Versioned assets and the pinned
         // CDN files are immutable -> cache-first. The HTML shell and other
         // unversioned files are network-first with cache only as an

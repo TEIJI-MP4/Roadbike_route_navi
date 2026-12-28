@@ -10,11 +10,11 @@ import {
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
   HeadingSmoother, unwrapAngleDeg, navZoomForSpeed, headingUpCenter,
   mapRotationForHeading, routeAheadHeading, chooseNavHeading,
-  modernizeMapStyle, basemapChoiceFor,
-} from "./core.js?v=31";
-import { db, newId, getSetting, setSetting } from "./db.js?v=31";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=31";
-import { createSyncManager } from "./sync.js?v=31";
+  modernizeMapStyle, basemapChoiceFor, glBasemapErrorIsFatal,
+} from "./core.js?v=32";
+import { db, newId, getSetting, setSetting } from "./db.js?v=32";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=32";
+import { createSyncManager } from "./sync.js?v=32";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -27,6 +27,35 @@ function toast(msg, ms = 3200) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.add("hidden"), ms);
 }
+
+// In-app delete confirmation (v32): saved routes, ride history and
+// sidewalk checks all ask here first, with the target named, so a stray
+// tap on 削除 can never delete (and sync-delete) anything. Resolves true
+// only when the red 削除する button is pressed; backdrop tap, Escape and
+// キャンセル all resolve false. Focus starts on キャンセル (safe side).
+let deleteConfirmResolve = null;
+function closeDeleteModal(result) {
+  $("delete-modal").classList.add("hidden");
+  const resolve = deleteConfirmResolve;
+  deleteConfirmResolve = null;
+  resolve?.(result);
+}
+function confirmDelete({ title = "本当に削除しますか？", summary = "" } = {}) {
+  if (deleteConfirmResolve) closeDeleteModal(false); // never stack dialogs
+  $("delete-modal-title").textContent = title;
+  $("delete-modal-summary").textContent = summary;
+  $("delete-modal").classList.remove("hidden");
+  setTimeout(() => $("delete-modal-cancel").focus(), 60);
+  return new Promise((resolve) => { deleteConfirmResolve = resolve; });
+}
+$("delete-modal-cancel").addEventListener("click", () => closeDeleteModal(false));
+$("delete-modal-confirm").addEventListener("click", () => closeDeleteModal(true));
+$("delete-modal").addEventListener("click", (e) => {
+  if (e.target === $("delete-modal")) closeDeleteModal(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("delete-modal").classList.contains("hidden")) closeDeleteModal(false);
+});
 
 async function withBusy(btn, label, fn) {
   const btns = Array.isArray(btn) ? btn : [btn];
@@ -238,32 +267,53 @@ function drawShieldImage(kind, refLength) {
   plate(1.6, kind === "expressway" ? "#0a7d3b" : "#1e63b6");
   return { width: canvas.width, height: canvas.height, data: ctx.getImageData(0, 0, canvas.width, canvas.height).data };
 }
+const mapStylePromises = new Map();
+async function fetchMapStyleOnce(name, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(MAP_STYLE_URLS[name], { signal: controller.signal });
+    if (!res.ok) throw new Error(`map style ${res.status}`);
+    const style = modernizeMapStyle(await res.json(), name === "pale");
+    // A single invalid paint property (e.g. line-color on a symbol
+    // layer) makes MapLibre reject the whole style and blank the map,
+    // so validate the transformed style before it reaches a map.
+    const validate = window.maplibregl?.validateStyleMin;
+    if (typeof validate === "function") {
+      const errors = validate(style);
+      if (errors?.length) {
+        throw new Error(`map style invalid: ${errors[0]?.message || errors.length}`);
+      }
+    }
+    return style;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function loadMapStyle(name) {
   // Cache the recoloured template, but hand each GL map its own deep copy:
   // the main map and the ride-detail map run side by side, and sharing one
   // style object between two MapLibre maps lets one map's internal state
-  // leak into the other.
+  // leak into the other. Concurrent callers share one fetch, and a failed
+  // fetch is retried once with a longer timeout before giving up: a single
+  // slow style response must not drop a map to the raster colours (v32).
   if (!mapStyleCache.has(name)) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch(MAP_STYLE_URLS[name], { signal: controller.signal });
-      if (!res.ok) throw new Error(`map style ${res.status}`);
-      const style = modernizeMapStyle(await res.json(), name === "pale");
-      // A single invalid paint property (e.g. line-color on a symbol
-      // layer) makes MapLibre reject the whole style and blank the map,
-      // so validate the transformed style before it reaches a map.
-      const validate = window.maplibregl?.validateStyleMin;
-      if (typeof validate === "function") {
-        const errors = validate(style);
-        if (errors?.length) {
-          throw new Error(`map style invalid: ${errors[0]?.message || errors.length}`);
+    if (!mapStylePromises.has(name)) {
+      const promise = (async () => {
+        try {
+          return await fetchMapStyleOnce(name, 8000);
+        } catch (err) {
+          console.warn("Map style fetch failed; retrying once", err);
+          return fetchMapStyleOnce(name, 15000);
         }
-      }
-      mapStyleCache.set(name, style);
-    } finally {
-      clearTimeout(timer);
+      })();
+      mapStylePromises.set(name, promise);
+      promise.then(
+        (style) => { mapStyleCache.set(name, style); mapStylePromises.delete(name); },
+        () => { mapStylePromises.delete(name); },
+      );
     }
+    await mapStylePromises.get(name);
   }
   return JSON.parse(JSON.stringify(mapStyleCache.get(name)));
 }
@@ -274,6 +324,10 @@ async function loadMapStyle(name) {
 // The layer button cycles 標準ベクター -> 淡色ベクター -> ラスタ -> 標準…
 const MAP_LOAD_TIMEOUT_MS = 7000;
 let baseKind = null; // "vector" | "raster"
+// True only when the user picked the raster layer with the layer button.
+// A watchdog fallback to raster is not a user choice, so the ride-detail
+// map must not mirror it (v32).
+let baseRasterExplicit = false;
 let baseGeneration = 0; // invalidates watchdogs of replaced layers
 
 function setMapStatus(text) {
@@ -330,11 +384,12 @@ function attachShieldImages(glMap) {
   });
 }
 
-function addRasterFallback(reason) {
+function addRasterFallback(reason, { explicit = false } = {}) {
   baseGeneration++;
   removeBaseLayer();
   baseLayer = createRasterBaseLayer().addTo(map);
   baseKind = "raster";
+  baseRasterExplicit = explicit;
   $("layer-btn")?.setAttribute("aria-pressed", "false");
   setMapStatus("ラスタ地図で表示中（レイヤーボタンで切替）");
   if (reason) toast(reason);
@@ -353,9 +408,15 @@ function watchGlMap(glMap, isCurrent = () => true, timeoutMs = MAP_LOAD_TIMEOUT_
     glMap.once("idle", () => finish("ok"));
     glMap.on("error", (e) => {
       console.warn("basemap", e?.error?.message || e);
-      // Errors before the first render (invalid style, source failure)
-      // mean a blank map: fail fast. Later tile hiccups are tolerated.
-      if (!glMap.loaded()) finish("error");
+      // Only a truly unrenderable map fails fast (v32): a single failed
+      // tile/glyph/sprite also arrives here while loaded() is still
+      // false, and treating that as fatal silently swapped the detail
+      // map to the differently coloured raster map.
+      let styleLoaded = false;
+      try { styleLoaded = !!glMap.isStyleLoaded?.(); } catch { /* keep false */ }
+      if (glBasemapErrorIsFatal({ styleLoaded, sourceId: e?.sourceId, tile: e?.tile })) {
+        finish("error");
+      }
     });
     // A replaced layer must not resolve the new layer's watchdog.
     const stale = setInterval(() => {
@@ -371,14 +432,26 @@ async function addVectorBaseMap(name = mapStyleName) {
   removeBaseLayer();
   baseLayer = layer.addTo(map);
   baseKind = "vector";
+  baseRasterExplicit = false;
   mapStyleName = name;
   const glMap = baseLayer.getMaplibreMap?.();
   if (!glMap) throw new Error("MapLibre map unavailable");
   attachShieldImages(glMap);
   const result = await watchGlMap(glMap, () => generation === baseGeneration);
   if (generation !== baseGeneration) return; // superseded while loading
-  if (result === "error" || result === "timeout") {
+  if (result === "error") {
     addRasterFallback("地図を読み込めなかったため、ラスタ地図に切り替えました");
+    return;
+  }
+  if (result === "timeout") {
+    // Slow tiles are not a broken map (v32): keep the recoloured vector
+    // map so the route map and the ride-detail map stay the same colours,
+    // and clear the status once the tiles finally arrive.
+    setMapStatus("地図を読み込み中…");
+    glMap.once("idle", () => {
+      if (generation === baseGeneration) setMapStatus("");
+    });
+    $("layer-btn")?.setAttribute("aria-pressed", String(name === "pale"));
     return;
   }
   setMapStatus("");
@@ -398,7 +471,7 @@ $("layer-btn").addEventListener("click", async () => {
       await addVectorBaseMap("pale");
       if (baseKind === "vector") toast("淡色地図にしました");
     } else if (baseKind === "vector") {
-      addRasterFallback();
+      addRasterFallback(null, { explicit: true });
       toast("ラスタ地図にしました");
     } else {
       await addVectorBaseMap("standard");
@@ -1610,6 +1683,13 @@ function renderChecks() {
     toast("メモを保存しました");
   }));
   $("check-list").querySelectorAll("[data-delete-check]").forEach((b) => b.addEventListener("click", async () => {
+    const check = state.checks.find((c) => c.id === b.dataset.deleteCheck);
+    const label = check
+      ? `歩道チェック「${STATUS_LABEL[check.status]}」${check.memo ? `（${check.memo}）` : ""}\n${check.lat.toFixed(5)}, ${check.lon.toFixed(5)}`
+      : "この歩道チェック";
+    if (!await confirmDelete({
+      summary: `${label}\n\n削除すると元に戻せません。ログイン同期中は他の端末にも反映されます。`,
+    })) return;
     await db.put("checks", makeSyncTombstone(b.dataset.deleteCheck));
     syncManager.markDirty();
     state.checks = state.checks.filter((c) => c.id !== b.dataset.deleteCheck);
@@ -1675,6 +1755,10 @@ async function renderSavedRoutes() {
     if (r) download(`${r.name || "route"}.gpx`, toGpx({ name: r.name, points: r.geometry?.length ? r.geometry : r.waypoints }), "application/gpx+xml");
   }));
   $("saved-routes").querySelectorAll("[data-delete-route]").forEach((b) => b.addEventListener("click", async () => {
+    const route = routes.find((r) => r.id === b.dataset.deleteRoute);
+    if (!await confirmDelete({
+      summary: `保存ルート「${route?.name || "名前なし"}」\n\n削除すると元に戻せません。ログイン同期中は他の端末にも反映されます。`,
+    })) return;
     await db.put("routes", makeSyncTombstone(b.dataset.deleteRoute));
     syncManager.markDirty();
     if (state.editingRouteId === b.dataset.deleteRoute) {
@@ -2729,6 +2813,13 @@ async function renderHistory() {
     if (ride) downloadRideGpx(ride);
   }));
   $("ride-list").querySelectorAll("[data-ride-delete]").forEach((b) => b.addEventListener("click", async () => {
+    const ride = rides.find((r) => r.id === b.dataset.rideDelete);
+    const label = ride
+      ? `走行履歴「${rideTitle(ride)}」\n${new Date(ride.startedAt).toLocaleString("ja-JP")}・${formatDistance(ride.distanceM)}`
+      : "この走行履歴";
+    if (!await confirmDelete({
+      summary: `${label}\n\n削除すると元に戻せません。ログイン同期中は他の端末にも反映されます。`,
+    })) return;
     await db.put("rides", makeSyncTombstone(b.dataset.rideDelete));
     syncManager.markDirty();
     if (currentRideDetailId === b.dataset.rideDelete) closeRideDetail();
@@ -2771,7 +2862,7 @@ function fitRideDetailMap() {
   );
 }
 
-async function addRideDetailBaseMap(generation) {
+async function addRideDetailBaseMap(generation, attempt = 0) {
   const detailMap = rideDetailMap;
   if (!detailMap || generation !== rideDetailMapGeneration) return;
   if (rideDetailBaseLayer) {
@@ -2788,11 +2879,12 @@ async function addRideDetailBaseMap(generation) {
     rideDetailBaseLayer.bringToBack();
   };
   // Mirror the main map's current choice through the same basemap builder
-  // (standard/pale vector with the shared recolouring, or raster when the
-  // main map is on raster), so the detail colours match the route map.
+  // (standard/pale vector with the shared recolouring; raster only when
+  // the user picked it on the main map, not when the main map merely fell
+  // back), so the detail colours match the route map (v32).
   // The track is already drawn, so a slow style fetch never leaves the
   // detail looking empty.
-  const choice = basemapChoiceFor(baseKind, mapStyleName);
+  const choice = basemapChoiceFor(baseKind, mapStyleName, baseRasterExplicit);
   if (choice.kind === "raster") {
     addRaster();
     return;
@@ -2813,11 +2905,26 @@ async function addRideDetailBaseMap(generation) {
     // the wait is longer than the main map's watchdog.
     const result = await watchGlMap(glMap, isCurrent, 20000);
     if (!isCurrent()) return;
-    if (result === "error") addRaster();
-    else if (result === "timeout") {
+    if (result === "error") {
+      // One retry with a fresh GL layer before giving up on the colours:
+      // a transient context/style failure should not stick (v32).
+      if (attempt < 1) {
+        console.warn("Ride detail basemap error; retrying vector map once");
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        if (isCurrent()) await addRideDetailBaseMap(generation, attempt + 1);
+      } else {
+        addRaster();
+      }
+    } else if (result === "timeout") {
       console.warn("Ride detail basemap tiles are slow; keeping vector map");
     }
   } catch (err) {
+    if (attempt < 1 && isCurrent()) {
+      console.warn("Ride detail basemap unavailable; retrying vector map once", err);
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      if (isCurrent()) await addRideDetailBaseMap(generation, attempt + 1);
+      return;
+    }
     console.warn("Ride detail basemap unavailable; using raster fallback", err);
     addRaster();
   }
