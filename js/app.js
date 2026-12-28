@@ -12,10 +12,11 @@ import {
   mapRotationForHeading, routeAheadHeading, chooseNavHeading,
   NAV_TILT_DEG, navTiltPerspectivePx, navTiltOversize, nav3dRiderYRatio, navMapTransform,
   modernizeMapStyle, basemapChoiceFor, glBasemapErrorIsFatal,
-} from "./core.js?v=33";
-import { db, newId, getSetting, setSetting } from "./db.js?v=33";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=33";
-import { createSyncManager } from "./sync.js?v=33";
+  gradientProfile, liveGradientPct, formatGradientPct, gradientColor,
+} from "./core.js?v=34";
+import { db, newId, getSetting, setSetting } from "./db.js?v=34";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=34";
+import { createSyncManager } from "./sync.js?v=34";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -1203,7 +1204,12 @@ $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") do
 function renderRouteStats() {
   const has = state.geometry.length > 1;
   $("route-stats").classList.toggle("hidden", !has);
-  if (!has) { $("elevation-chart").classList.add("hidden"); $("elevation-note").classList.add("hidden"); return; }
+  if (!has) {
+    $("elevation-chart").classList.add("hidden");
+    $("elevation-note").classList.add("hidden");
+    $("gradient-legend").classList.add("hidden");
+    return;
+  }
   $("stat-distance").textContent = formatDistance(state.distanceM);
   state.durationS = estimateDurationS(state.distanceM, state.avgSpeedKmh);
   $("stat-duration-label").textContent = `目安時間（平均${state.avgSpeedKmh}km/h・停止時間除く）`;
@@ -1213,12 +1219,27 @@ function renderRouteStats() {
     $("stat-gain").textContent = `${Math.round(gain)} m`;
     $("stat-loss").textContent = `下り合計 ${Math.round(loss)} m`;
     $("stat-ele-range").textContent = min === null ? "--" : `${Math.round(min)}〜${Math.round(max)} m`;
+    // Gradient （斜度、v34) from the same elevation profile: no extra
+    // network. Segments are >=100m regression slopes (see core.js).
+    const grad = gradientProfile(state.elevationProfile);
+    $("stat-max-gradient").textContent = formatGradientPct(grad.maxUpPct);
+    $("stat-max-gradient-sub").textContent = grad.steepestUp
+      ? `${formatDistance(grad.steepestUp.fromM)}付近・最大下り ${formatGradientPct(grad.maxDownPct)}`
+      : "";
+    $("stat-avg-gradient").textContent = formatGradientPct(grad.avgUpPct);
+    $("stat-avg-gradient-sub").textContent = grad.avgDownPct !== null
+      ? `下り区間平均 ${formatGradientPct(grad.avgDownPct)}` : "";
   } else {
     $("elevation-chart").classList.add("hidden");
     $("elevation-note").classList.add("hidden");
+    $("gradient-legend").classList.add("hidden");
     $("stat-gain").textContent = "未取得";
     $("stat-loss").textContent = "";
     $("stat-ele-range").textContent = "未取得";
+    $("stat-max-gradient").textContent = "未取得";
+    $("stat-max-gradient-sub").textContent = "";
+    $("stat-avg-gradient").textContent = "未取得";
+    $("stat-avg-gradient-sub").textContent = "";
   }
 }
 
@@ -1347,6 +1368,7 @@ function drawElevationChart(profile) {
   const canvas = $("elevation-chart");
   canvas.classList.remove("hidden");
   $("elevation-note").classList.remove("hidden");
+  $("gradient-legend").classList.remove("hidden");
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth || 640;
   const height = 120;
@@ -1360,21 +1382,51 @@ function drawElevationChart(profile) {
   const maxDist = profile[profile.length - 1].dist || 1;
   const pad = 8;
   ctx.clearRect(0, 0, width, height);
+  const xAt = (dist) => pad + (dist / maxDist) * (width - pad * 2);
+  const yAt = (ele) => height - pad -
+    ((ele - min) / Math.max(1, max - min)) * (height - pad * 2);
+  // Light fill under the whole profile first.
   ctx.beginPath();
   profile.forEach((p, i) => {
     if (typeof p.ele !== "number") return;
-    const x = pad + (p.dist / maxDist) * (width - pad * 2);
-    const y = height - pad - ((p.ele - min) / Math.max(1, max - min)) * (height - pad * 2);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (i === 0) ctx.moveTo(xAt(p.dist), yAt(p.ele));
+    else ctx.lineTo(xAt(p.dist), yAt(p.ele));
   });
-  ctx.strokeStyle = "#039be5";
-  ctx.lineWidth = 2;
-  ctx.stroke();
   ctx.lineTo(width - pad, height - pad);
   ctx.lineTo(pad, height - pad);
   ctx.closePath();
-  ctx.fillStyle = "rgba(41,182,232,.18)";
+  ctx.fillStyle = "rgba(41,182,232,.14)";
   ctx.fill();
+  // Then the line itself coloured per gradient segment (v34): blue
+  // downhill, green flat, yellow/orange/red climbs. Segments come
+  // from the same profile, so no extra network.
+  const grad = gradientProfile(profile);
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  if (grad.segments.length) {
+    for (const seg of grad.segments) {
+      ctx.beginPath();
+      ctx.moveTo(xAt(seg.fromM), yAt(seg.eleFrom));
+      // Follow the profile shape inside the segment, not just a chord.
+      for (const p of profile) {
+        if (typeof p.ele !== "number") continue;
+        if (p.dist > seg.fromM && p.dist < seg.toM) ctx.lineTo(xAt(p.dist), yAt(p.ele));
+      }
+      ctx.lineTo(xAt(seg.toM), yAt(seg.eleTo));
+      ctx.strokeStyle = gradientColor(seg.pct);
+      ctx.stroke();
+    }
+  } else {
+    ctx.beginPath();
+    profile.forEach((p, i) => {
+      if (typeof p.ele !== "number") return;
+      if (i === 0) ctx.moveTo(xAt(p.dist), yAt(p.ele));
+      else ctx.lineTo(xAt(p.dist), yAt(p.ele));
+    });
+    ctx.strokeStyle = "#039be5";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
   ctx.fillStyle = "#607d8b";
   ctx.font = "11px sans-serif";
   ctx.fillText(`${Math.round(max)}m`, pad + 2, 14);
@@ -2306,6 +2358,13 @@ function updateNavDisplay() {
     : "--";
   $("nav-gain").textContent = nav.gainM === null ? "--" : String(Math.round(nav.gainM));
   $("nav-ele").textContent = nav.currentEle === null ? "--" : String(Math.round(nav.currentEle));
+  // Current gradient （斜度、v34): regression slope over the last ~50m
+  // of track altitude. Null (shown --%) while stopped/paused or until
+  // enough altitude points exist, so GPS wander never prints a value.
+  $("nav-gradient").textContent = formatGradientPct(
+    nav.running && !nav.manualPaused
+      ? liveGradientPct(nav.track.slice(-60), { speedKmh: nav.lastSpeedKmh })
+      : null);
   const shownHeading = nav.displayHeadingDeg ?? nav.headingDeg;
   $("nav-heading").textContent = shownHeading === null
     ? "--" : `${compassLabel(shownHeading)} ${Math.round(shownHeading)}°`;
@@ -3059,6 +3118,10 @@ function renderRideDetail(ride, { scroll = true } = {}) {
        </div>
        <p class="note">${trackNote}</p>`
     : `<div class="ride-track-empty">このライドには地図に表示できる軌跡がありません。</div>`;
+  // Gradient stats from the recorded track altitude (v34): >=100m
+  // regression segments, so GPS altitude jitter does not inflate the
+  // maximum. Null when the track has too little altitude data.
+  const rideGrad = gradientProfile(ride.track || []);
   box.classList.remove("hidden");
   box.innerHTML = `
     <div class="ride-detail-head">
@@ -3078,12 +3141,14 @@ function renderRideDetail(ride, { scroll = true } = {}) {
       <div><span class="stat-label">平均速度</span><span class="stat-value">${ride.avgSpeedKmh} km/h</span></div>
       <div><span class="stat-label">最高速度</span><span class="stat-value">${ride.maxSpeedKmh} km/h</span></div>
       <div><span class="stat-label">獲得標高</span><span class="stat-value">上り ${ride.gainM} m / 下り ${ride.lossM} m</span></div>
+      <div><span class="stat-label">最大斜度（上り）</span><span class="stat-value">${formatGradientPct(rideGrad.maxUpPct)}</span>${rideGrad.steepestUp ? `<span class="stat-sub">${formatDistance(rideGrad.steepestUp.fromM)}付近・最大下り ${formatGradientPct(rideGrad.maxDownPct)}</span>` : ""}</div>
+      <div><span class="stat-label">平均斜度（上り区間）</span><span class="stat-value">${formatGradientPct(rideGrad.avgUpPct)}</span>${rideGrad.avgDownPct !== null ? `<span class="stat-sub">下り区間平均 ${formatGradientPct(rideGrad.avgDownPct)}</span>` : ""}</div>
       <div><span class="stat-label">記録の種類</span><span class="stat-value">${rideTypeOf(ride) === "free" ? "フリーライド（ルートなし）" : "ルートナビ"}</span></div>
       <div><span class="stat-label">計画距離</span><span class="stat-value">${ride.plannedDistanceM ? formatDistance(ride.plannedDistanceM) : "--"}</span></div>
     </div>
     <p class="note">速度（km/h）</p>
     <canvas id="ride-speed-chart" class="chart" height="100"></canvas>
-    <p class="note">標高（m、GPS取得分）</p>
+    <p class="note">標高（m、GPS取得分）。斜度は100m以上の区間で平均した目安で、GPS標高の誤差により実際の道とずれることがあります。</p>
     <canvas id="ride-ele-chart" class="chart" height="100"></canvas>
     <div class="search-row ride-detail-actions" style="margin-top:10px">
       <input id="ride-memo" type="text" placeholder="メモ" value="${esc(ride.memo || "")}">

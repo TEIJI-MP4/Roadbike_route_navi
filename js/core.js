@@ -97,6 +97,180 @@ export function elevationGainLoss(elevations, threshold = 3) {
   return { gain, loss, min: Math.min(...vals), max: Math.max(...vals) };
 }
 
+// ---- Gradient （斜度） (v34) ----
+// Gradient is rise over horizontal distance, in percent (10% = 10m up
+// over 100m). Both GPS altitude and DEM terrain data are noisy at
+// point-to-point scale, so every gradient here is a least-squares slope
+// over a minimum distance window (regression over many points cancels
+// jitter that a two-point difference would amplify), clamped to a
+// road-plausible ±40% so one bad fix can never print an absurd value.
+// These are estimates to read as a guide, not surveyed values.
+export const GRADIENT_MAX_PCT = 40;
+
+const clampGradient = (pct) =>
+  Math.max(-GRADIENT_MAX_PCT, Math.min(GRADIENT_MAX_PCT, pct));
+
+// Normalise profile/track points to [{dist, ele, t}] with cumulative
+// distance: an explicit dist wins, otherwise haversine along lat/lon.
+// Points without a finite elevation are dropped (distance still
+// accumulates through them when coordinates are present).
+function gradientPoints(points) {
+  const out = [];
+  let acc = 0;
+  let prev = null;
+  for (const p of points || []) {
+    if (!p) continue;
+    if (prev && typeof p.lat === "number" && typeof p.lon === "number" &&
+        typeof prev.lat === "number" && typeof prev.lon === "number") {
+      acc += haversine(prev, p);
+    }
+    if (typeof p.lat === "number" && typeof p.lon === "number") prev = p;
+    const dist = typeof p.dist === "number" && Number.isFinite(p.dist) ? p.dist : acc;
+    if (typeof p.ele !== "number" || !Number.isFinite(p.ele)) continue;
+    if (out.length && dist <= out[out.length - 1].dist) continue;
+    out.push({ dist, ele: p.ele, t: typeof p.t === "number" ? p.t : null });
+  }
+  return out;
+}
+
+// Least-squares slope (rise per metre) of ele against dist.
+function regressionSlope(pts) {
+  const n = pts.length;
+  if (n < 2) return null;
+  let sx = 0, sy = 0;
+  for (const p of pts) { sx += p.dist; sy += p.ele; }
+  const mx = sx / n, my = sy / n;
+  let sxx = 0, sxy = 0;
+  for (const p of pts) {
+    const dx = p.dist - mx;
+    sxx += dx * dx;
+    sxy += dx * (p.ele - my);
+  }
+  if (sxx <= 0) return null;
+  return sxy / sxx;
+}
+
+// Segment gradients for a route elevation profile or a recorded track.
+// Segments are at least minSegmentM long (default 100m: shorter windows
+// are dominated by altitude noise), at most 200m so a long ride still
+// shows where the steep part is. Returns per-segment gradients (for
+// colouring the profile) plus summary stats; maxUpPct/maxDownPct are
+// null when there is not enough data to say anything honest.
+export function gradientProfile(points, { minSegmentM = 100 } = {}) {
+  const pts = gradientPoints(points);
+  const empty = {
+    segments: [], segmentM: minSegmentM, totalM: 0,
+    maxUpPct: null, maxDownPct: null, avgUpPct: null, avgDownPct: null,
+    steepestUp: null, steepestDown: null,
+  };
+  if (pts.length < 2) return empty;
+  const start = pts[0].dist;
+  const totalM = pts[pts.length - 1].dist - start;
+  if (totalM < minSegmentM) return { ...empty, totalM };
+  const segmentM = Math.min(200, Math.max(minSegmentM, totalM / 100));
+  const segments = [];
+  let idx = 0;
+  for (let a = start; a < start + totalM - 1; a += segmentM) {
+    const b = Math.min(a + segmentM, start + totalM);
+    if (b - a < minSegmentM * 0.5 && segments.length) {
+      segments[segments.length - 1].toM = totalM; // stub joins previous
+      break;
+    }
+    while (idx < pts.length && pts[idx].dist < a) idx++;
+    const inSeg = [];
+    for (let j = idx; j < pts.length && pts[j].dist <= b; j++) inSeg.push(pts[j]);
+    // Boundary points interpolated from neighbours so sparse profiles
+    // (DEM samples can be 300m+ apart) still get a slope per segment.
+    const eleAt = (d) => {
+      if (d <= pts[0].dist) return pts[0].ele;
+      if (d >= pts[pts.length - 1].dist) return pts[pts.length - 1].ele;
+      let lo = 0, hi = pts.length - 1;
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (pts[mid].dist <= d) lo = mid; else hi = mid; }
+      const span = pts[hi].dist - pts[lo].dist;
+      const t = span === 0 ? 0 : (d - pts[lo].dist) / span;
+      return pts[lo].ele + (pts[hi].ele - pts[lo].ele) * t;
+    };
+    const segPts = [{ dist: a, ele: eleAt(a) },
+      ...inSeg.filter((p) => p.dist > a && p.dist < b),
+      { dist: b, ele: eleAt(b) }];
+    const slope = regressionSlope(segPts);
+    if (slope === null) continue;
+    segments.push({
+      fromM: a - start, toM: b - start,
+      pct: clampGradient(slope * 100),
+      eleFrom: segPts[0].ele, eleTo: segPts[segPts.length - 1].ele,
+    });
+  }
+  if (!segments.length) return { ...empty, totalM, segmentM };
+  let maxUp = null, maxDown = null;
+  let upRise = 0, upDist = 0, downRise = 0, downDist = 0;
+  for (const s of segments) {
+    const len = s.toM - s.fromM;
+    if (maxUp === null || s.pct > maxUp.pct) maxUp = s;
+    if (maxDown === null || s.pct < maxDown.pct) maxDown = s;
+    if (s.pct > 0.5) { upRise += (s.pct / 100) * len; upDist += len; }
+    if (s.pct < -0.5) { downRise += (s.pct / 100) * len; downDist += len; }
+  }
+  return {
+    segments, segmentM, totalM,
+    maxUpPct: maxUp.pct, maxDownPct: maxDown.pct,
+    avgUpPct: upDist ? (upRise / upDist) * 100 : null,
+    avgDownPct: downDist ? (downRise / downDist) * 100 : null,
+    steepestUp: maxUp, steepestDown: maxDown,
+  };
+}
+
+// Current gradient while riding, from the recent track. Uses the last
+// windowM of travel (default 50m) and needs at least minSpanM (30m) of
+// it, at least 3 altitude points, and actual movement: below
+// minSpeedKmh GPS altitude wander would print nonsense, so it returns
+// null and the UI shows --%. A long time gap (pause / signal loss)
+// inside the window cuts it, so pre-pause altitude never mixes in.
+export function liveGradientPct(track, {
+  windowM = 50, minSpanM = 30, speedKmh = null, minSpeedKmh = 3,
+} = {}) {
+  if (speedKmh !== null && speedKmh < minSpeedKmh) return null;
+  const pts = gradientPoints(track);
+  if (pts.length < 3) return null;
+  const end = pts[pts.length - 1].dist;
+  let recent = pts.filter((p) => p.dist >= end - windowM);
+  // Cut at the last >60s gap so a pause restart starts fresh.
+  for (let i = recent.length - 1; i > 0; i--) {
+    if (recent[i].t !== null && recent[i - 1].t !== null &&
+        recent[i].t - recent[i - 1].t > 60000) {
+      recent = recent.slice(i);
+      break;
+    }
+  }
+  if (recent.length < 3) return null;
+  const span = recent[recent.length - 1].dist - recent[0].dist;
+  if (span < minSpanM) return null;
+  const slope = regressionSlope(recent);
+  if (slope === null) return null;
+  return clampGradient(slope * 100);
+}
+
+// "+5.2%" uphill, "-3.0%" downhill, "0.0%" flat, "--%" when unknown.
+export function formatGradientPct(pct) {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) return "--%";
+  const rounded = Math.round(pct * 10) / 10;
+  if (rounded === 0) return "0.0%";
+  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}%`;
+}
+
+// Profile colour by gradient: blue downhill, green flat, then
+// yellow -> orange -> red as the climb steepens.
+export function gradientColor(pct) {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) return "#90a4ae";
+  if (pct <= -8) return "#1565c0";
+  if (pct <= -3) return "#42a5f5";
+  if (pct < 3) return "#66bb6a";
+  if (pct < 6) return "#fdd835";
+  if (pct < 9) return "#fb8c00";
+  if (pct < 12) return "#e53935";
+  return "#8e0000";
+}
+
 // Distance from a point to a polyline, plus progress (metres along the line)
 // of the closest point. Uses a local equirectangular projection: fine at route scale.
 export function nearestOnPath(point, path) {
