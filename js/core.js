@@ -723,6 +723,85 @@ export function headingUpCenter(point, headingDeg, zoom, viewportHeightPx, rider
   return destinationPoint(point, heading, offsetM);
 }
 
+// ---- 3D tilt navigation (v33) ----
+// Cycle-computer style perspective: the same enlarged Leaflet container
+// is rotateX()-tilted after the heading-up rotate(), so the road ahead
+// (top of screen) recedes and narrows while the rider stays low. 35
+// degrees keeps labels readable (vertical compression is cos35 ~ 0.82
+// before perspective) while still showing noticeably more road ahead.
+// Basemap, route/track lines and markers tilt together inside the one
+// container, so nothing can drift; the raster fallback tilts identically.
+export const NAV_TILT_DEG = 35;
+
+// Perspective distance for the tilt. Generous (weak distortion) so the
+// far end of the map does not shrink to unreadable text.
+export function navTiltPerspectivePx(viewportHeightPx) {
+  const h = Number.isFinite(viewportHeightPx) && viewportHeightPx > 0 ? viewportHeightPx : 400;
+  return Math.round(Math.min(1400, Math.max(900, h * 3.5)));
+}
+
+// Screen Y of a map-plane point `planeYPx` below the container centre
+// after rotateX(tilt) with the given perspective (CSS: +Y down, the top
+// of the plane tips away from the viewer and compresses toward centre).
+export function navTiltProjectY(planeYPx, tiltDeg = NAV_TILT_DEG, perspectivePx = 1200) {
+  const t = (tiltDeg * Math.PI) / 180;
+  return (planeYPx * Math.cos(t) * perspectivePx) /
+    (perspectivePx - planeYPx * Math.sin(t));
+}
+
+// Inverse of navTiltProjectY: plane Y that lands on a given screen Y.
+export function navTiltPlaneY(screenYPx, tiltDeg = NAV_TILT_DEG, perspectivePx = 1200) {
+  const t = (tiltDeg * Math.PI) / 180;
+  return (screenYPx * perspectivePx) /
+    (Math.cos(t) * perspectivePx + screenYPx * Math.sin(t));
+}
+
+// How much bigger than the viewport diagonal the square map container
+// must be so the tilted plane still covers every viewport corner (no
+// blank wedges at the top). Each screen corner is inverse-projected
+// onto the plane; the container's inscribed circle (radius diagonal/2,
+// the part guaranteed present at any heading rotation) must reach the
+// farthest corner. Enlarging the container instead of CSS-scaling keeps
+// the zoom near the rider unchanged and simply renders more map ahead.
+export function navTiltOversize(viewportWidthPx, viewportHeightPx,
+  tiltDeg = NAV_TILT_DEG, perspectivePx = navTiltPerspectivePx(viewportHeightPx)) {
+  const w = viewportWidthPx;
+  const h = viewportHeightPx;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return 1;
+  const t = (tiltDeg * Math.PI) / 180;
+  let farthest = 0;
+  for (const screenX of [-w / 2, w / 2]) {
+    for (const screenY of [-h / 2, h / 2]) {
+      const planeY = navTiltPlaneY(screenY, tiltDeg, perspectivePx);
+      const planeX = (screenX * (perspectivePx - planeY * Math.sin(t))) / perspectivePx;
+      farthest = Math.max(farthest, Math.hypot(planeX, planeY));
+    }
+  }
+  const inscribedRadius = Math.hypot(w, h) / 2;
+  return Math.max(1, (farthest / inscribedRadius) * 1.02);
+}
+
+// riderYRatio to pass to headingUpCenter so that, after tilt
+// compression, the rider marker still sits at `targetRatio` of the
+// screen height (low, with the road ahead filling the map).
+export function nav3dRiderYRatio(viewportHeightPx, targetRatio = 0.7,
+  tiltDeg = NAV_TILT_DEG, perspectivePx = navTiltPerspectivePx(viewportHeightPx)) {
+  const h = viewportHeightPx;
+  if (!Number.isFinite(h) || h <= 0) return targetRatio;
+  const planeY = navTiltPlaneY((targetRatio - 0.5) * h, tiltDeg, perspectivePx);
+  return Math.min(0.85, Math.max(0.5, 0.5 + planeY / h));
+}
+
+// CSS transform for the map container. Order matters: rotate() first
+// puts the heading up in the plane, then rotateX() tilts that plane
+// away at the top; perspective() must wrap both. With no tilt this is
+// exactly the v29/v31 2D rotation.
+export function navMapTransform({ rotationDeg = 0, tiltDeg = 0, perspectivePx = 1200 } = {}) {
+  const rot = Math.round(rotationDeg * 100) / 100;
+  if (!tiltDeg) return `rotate(${rot}deg)`;
+  return `perspective(${Math.round(perspectivePx)}px) rotateX(${tiltDeg}deg) rotate(${rot}deg)`;
+}
+
 // How far a tapped point may be from the nearest rideable road before we
 // refuse to place a pin. Zoomed out, one finger tap covers many metres,
 // so the allowance grows a little; the pin still always lands ON a road.

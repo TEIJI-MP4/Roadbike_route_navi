@@ -10,11 +10,12 @@ import {
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
   HeadingSmoother, unwrapAngleDeg, navZoomForSpeed, headingUpCenter,
   mapRotationForHeading, routeAheadHeading, chooseNavHeading,
+  NAV_TILT_DEG, navTiltPerspectivePx, navTiltOversize, nav3dRiderYRatio, navMapTransform,
   modernizeMapStyle, basemapChoiceFor, glBasemapErrorIsFatal,
-} from "./core.js?v=32";
-import { db, newId, getSetting, setSetting } from "./db.js?v=32";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=32";
-import { createSyncManager } from "./sync.js?v=32";
+} from "./core.js?v=33";
+import { db, newId, getSetting, setSetting } from "./db.js?v=33";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=33";
+import { createSyncManager } from "./sync.js?v=33";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -2072,25 +2073,35 @@ const nav = {
   // Heading-up (v29): direction of travel up, rider low on screen,
   // speed-based auto zoom. headingUp is the rider's preference
   // (persisted); rotation only applies while recording.
-  headingUp: true, headingSmoother: new HeadingSmoother(),
+  headingUp: true, tilt3d: true, headingSmoother: new HeadingSmoother(),
   displayHeadingDeg: null, rotationDeg: 0, compassDeg: 0,
   headingRefPoint: null, manualZoom: false, hasFollowed: false, programmaticZoom: false,
 };
 
 
-// ---- Heading-up map rotation (v29) ----
+// ---- Heading-up map rotation (v29) + 3D tilt (v33) ----
 // The whole Leaflet container is enlarged to the wrap's diagonal and
 // CSS-rotated by -heading. Basemap (vector or raster), route/track
 // lines and markers all live inside it, so overlays cannot drift from
 // the basemap; labels rotate with the map like a cycle computer.
-// Leaflet's own drag/pinch maths assumes an unrotated container, so
-// those gestures are disabled while rotated and zoom is provided by
-// the unrotated +/- buttons (manual zoom then holds until "自動" or
-// the locate button returns to speed-based auto zoom).
+// In 3D mode the same container is additionally rotateX()-tilted with
+// perspective (road ahead recedes, cycle-computer style) and enlarged
+// further so the tilted plane still covers the corners; 3D also works
+// north-up (tilt only, no rotation). Leaflet's own drag/pinch maths
+// assumes an untransformed container, so those gestures are disabled
+// while rotated or tilted and zoom is provided by the unrotated +/-
+// buttons (manual zoom then holds until "自動" or the locate button
+// returns to speed-based auto zoom).
 let headingLayoutActive = false;
 
 function isHeadingUpActive() {
   return nav.running && nav.headingUp;
+}
+
+// The container is CSS-transformed (rotated and/or tilted) in these
+// states; layout, gestures and the attribution overlay key off this.
+function isMapTransformActive() {
+  return nav.running && (nav.headingUp || nav.tilt3d);
 }
 
 function updateAttributionOverlay() {
@@ -2101,7 +2112,7 @@ function updateAttributionOverlay() {
   el.innerHTML = baseKind === "raster"
     ? '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
     : MAP_ATTRIBUTION;
-  el.classList.toggle("hidden", !isHeadingUpActive());
+  el.classList.toggle("hidden", !isMapTransformActive());
 }
 
 function layoutHeadingMap() {
@@ -2110,7 +2121,10 @@ function layoutHeadingMap() {
   const w = wrap.clientWidth;
   const h = wrap.clientHeight;
   if (!w || !h) return;
-  const diag = Math.ceil(Math.hypot(w, h)) + 2;
+  // In 3D the tilted plane needs a bigger square or the top corners
+  // would show blank wedges; navTiltOversize sizes it exactly.
+  const oversize = nav.tilt3d ? navTiltOversize(w, h) : 1;
+  const diag = Math.ceil(Math.hypot(w, h) * oversize) + 2;
   el.style.width = `${diag}px`;
   el.style.height = `${diag}px`;
   el.style.marginLeft = `${-diag / 2}px`;
@@ -2119,15 +2133,23 @@ function layoutHeadingMap() {
 }
 
 function refreshHeadingLayout() {
-  if (isHeadingUpActive()) layoutHeadingMap();
+  if (isMapTransformActive()) { layoutHeadingMap(); applyMapRotation(); }
 }
 
 function applyMapRotation() {
   const el = map.getContainer();
-  if (!isHeadingUpActive()) return;
-  const target = mapRotationForHeading(nav.displayHeadingDeg);
-  nav.rotationDeg = unwrapAngleDeg(nav.rotationDeg, target);
-  el.style.transform = `rotate(${nav.rotationDeg}deg)`;
+  if (!isMapTransformActive()) return;
+  if (isHeadingUpActive()) {
+    const target = mapRotationForHeading(nav.displayHeadingDeg);
+    nav.rotationDeg = unwrapAngleDeg(nav.rotationDeg, target);
+  } else {
+    nav.rotationDeg = 0; // north-up + 3D: tilt only
+  }
+  el.style.transform = navMapTransform({
+    rotationDeg: nav.rotationDeg,
+    tiltDeg: nav.tilt3d ? NAV_TILT_DEG : 0,
+    perspectivePx: navTiltPerspectivePx($("map-wrap").clientHeight),
+  });
 }
 
 function updateCompass() {
@@ -2155,10 +2177,18 @@ function setMapGesturesEnabled(enabled) {
   }
 }
 
+function updateTiltButton() {
+  const btn = $("tilt-btn");
+  if (!btn) return;
+  btn.textContent = nav.tilt3d ? "3D" : "2D";
+  btn.setAttribute("aria-pressed", String(nav.tilt3d));
+}
+
 function applyMapOrientation() {
-  const active = isHeadingUpActive();
+  const active = isMapTransformActive();
   const el = map.getContainer();
   document.body.classList.toggle("heading-up", active);
+  document.body.classList.toggle("nav-3d", nav.running && nav.tilt3d);
   if (active) {
     if (!headingLayoutActive) {
       // Snap to the current heading without a long spin on entry.
@@ -2186,6 +2216,7 @@ function applyMapOrientation() {
     map.invalidateSize({ pan: false });
   }
   updateCompass();
+  updateTiltButton();
   updateAttributionOverlay();
 }
 
@@ -2197,8 +2228,12 @@ function followRider(point, speedKmh, forceZoom = null) {
   const zoom = forceZoom ?? (nav.manualZoom
     ? map.getZoom()
     : navZoomForSpeed(speedKmh, nav.hasFollowed ? map.getZoom() : null));
+  const wrapHeight = $("map-wrap").clientHeight;
   const center = isHeadingUpActive()
-    ? headingUpCenter(point, nav.displayHeadingDeg, zoom, $("map-wrap").clientHeight)
+    ? headingUpCenter(point, nav.displayHeadingDeg, zoom, wrapHeight,
+      // Tilt compresses the lower half toward centre, so offset the
+      // centre further ahead to keep the rider low on screen (v33).
+      nav.tilt3d ? nav3dRiderYRatio(wrapHeight) : 0.68)
     : point;
   if (!nav.hasFollowed || Math.abs(zoom - map.getZoom()) >= 0.5) {
     nav.programmaticZoom = true;
@@ -2225,7 +2260,18 @@ $("orientation-btn").addEventListener("click", () => {
   if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh);
   toast(nav.headingUp
     ? "進行方向が上の表示にしました"
-    : "北が上の表示にしました");
+    : nav.tilt3d
+      ? "北が上の表示にしました（3D中はドラッグできず、＋／－でズームします）"
+      : "北が上の表示にしました");
+});
+$("tilt-btn").addEventListener("click", () => {
+  nav.tilt3d = !nav.tilt3d;
+  setSetting("nav3d", nav.tilt3d).catch(() => {});
+  applyMapOrientation();
+  if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh);
+  toast(nav.tilt3d
+    ? "3D表示にしました（前方を遠くまで見せます）"
+    : "2D表示にしました");
 });
 $("nav-zoom-in").addEventListener("click", () => setManualZoom(0.5));
 $("nav-zoom-out").addEventListener("click", () => setManualZoom(-0.5));
@@ -3248,7 +3294,9 @@ async function init() {
   state.avgSpeedKmh = await getSetting("avgSpeedKmh", 20);
   $("avg-speed").value = String(state.avgSpeedKmh);
   nav.headingUp = await getSetting("headingUp", true);
+  nav.tilt3d = await getSetting("nav3d", true);
   updateCompass();
+  updateTiltButton();
   state.dataSaver = await getSetting("dataSaver", true);
   $("data-saver").checked = state.dataSaver;
   applyDataSaver();

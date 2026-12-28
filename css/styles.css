@@ -818,7 +818,7 @@ body.nav-active .access-legend { display: none; }
   .ride-track-map { height: min(62vw, 340px); min-height: 260px; border-radius: 14px; }
 }
 
-/* ---- v29: heading-up navigation (direction of travel up) ----
+/* ---- v29 heading-up + v33 3D tilt navigation ----
    The whole Leaflet container (basemap + route/track lines + markers)
    is enlarged to the viewport diagonal and CSS-rotated, so overlays can
    never drift from the basemap and the raster fallback rotates the
@@ -858,6 +858,15 @@ body.nav-active .nav-map-controls { display: flex; }
   box-shadow: inset 0 0 0 1.5px var(--sky), var(--shadow);
 }
 .compass-rose { display: flex; transition: transform .7s linear; }
+.nav-tilt-btn { font-size: 15px; font-weight: 800; color: var(--sky-ink); line-height: 1; }
+.nav-tilt-btn[aria-pressed="true"] {
+  background: var(--sky-pale);
+  box-shadow: inset 0 0 0 1.5px var(--sky), var(--shadow);
+}
+/* v33: 3D tilt is applied to the same enlarged container as the
+   heading-up rotation (transform set from JS); origin stays centred
+   so rotation + tilt compose around the rider-side centre. */
+body.nav-3d #map { transform-origin: 50% 50%; }
 .nav-zoom-btn { font-size: 22px; font-weight: 700; color: #3c4043; line-height: 1; }
 .nav-zoom-auto { font-size: 12.5px; font-weight: 800; color: var(--sky-ink); }
 /* Current position as a heading arrow (rotated in JS to the smoothed
