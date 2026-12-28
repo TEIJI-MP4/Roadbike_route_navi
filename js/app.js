@@ -2,16 +2,16 @@
 // network access in api.js, persistence in db.js.
 import {
   TARGET_BBOX, haversine, pathDistance, bearing, inTargetBbox,
-  sampleAlongPath, elevationGainLoss, nearestOnPath, AutoPause, RideSampleFilter, averageSpeedKmh,
+  sampleAlongPath, elevationGainLoss, nearestOnPath, PauseResumeDetector, isStoppedSpeed, RideSampleFilter, averageSpeedKmh,
   summarizeRides, thinTrack, rideTrackMapData, toGpx, parseGpx, formatDistance, formatDuration,
   turnLabel, turnArrowDeg, estimateDurationS, compassLabel, snapThresholdM, snapAllowanceM, refineSnapCandidates, roadShields,
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
-} from "./core.js?v=27";
-import { db, newId, getSetting, setSetting } from "./db.js?v=27";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=27";
-import { createSyncManager } from "./sync.js?v=27";
+} from "./core.js?v=28";
+import { db, newId, getSetting, setSetting } from "./db.js?v=28";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=28";
+import { createSyncManager } from "./sync.js?v=28";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -2310,8 +2310,8 @@ const nav = {
   watchId: null, timerId: null, wakeLock: null,
   startedAt: 0, finishedElapsedMs: 0, movingMs: 0, stoppedMs: 0, lastTickAt: 0,
   distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
-  lastPoint: null, lastRawPoint: null, track: [],
-  autoPause: new AutoPause(), sampleFilter: new RideSampleFilter(),
+  lastPoint: null, lastRawPoint: null, pausePrevPoint: null, track: [],
+  pauseDetector: new PauseResumeDetector(), lastSpeedKmh: 0, sampleFilter: new RideSampleFilter(),
   progressM: 0, currentEle: null, headingDeg: null, gainM: null,
   hasFix: false, gpsMessage: "",
 };
@@ -2336,9 +2336,8 @@ function updateNavDisplay() {
   $("nav-elapsed").textContent = formatDuration(navElapsedMs());
   $("nav-stopped").textContent = formatDuration(nav.stoppedMs);
   if (!nav.running) $("nav-status").textContent = "記録・ナビ未開始";
-  else if (nav.manualPaused) $("nav-status").textContent = "一時停止中（再開すると記録を続けます）";
+  else if (nav.manualPaused) $("nav-status").textContent = "一時停止中（走り出すと自動で再開します）";
   else if (nav.gpsMessage) $("nav-status").textContent = nav.gpsMessage;
-  else if (nav.autoPause.state === "paused") $("nav-status").textContent = "自動停止中（動き出すと再開）";
   else if (!nav.hasFix) $("nav-status").textContent = "GPSを探しています…";
   else $("nav-status").textContent = nav.mode === "free" ? "フリーライド記録中" : "ナビ計測中";
 }
@@ -2384,11 +2383,27 @@ function onPosition(pos) {
   }
   if (!nav.running) { updateNavDisplay(); return; }
   if (nav.manualPaused) {
-    // Keep the marker fresh but record nothing; the filter is re-anchored
-    // on resume so paused movement never becomes distance or track.
-    nav.speedKmh = 0;
-    updateNavDisplay();
-    return;
+    // Forgotten-pause guard (v28): sustained movement auto-resumes so a
+    // pause left on never eats the ride. Until then record nothing.
+    const prev = nav.pausePrevPoint;
+    const movedM = prev ? haversine(prev, point) : 0;
+    const dtS = prev ? Math.max(0.001, (now - prev.t) / 1000) : 0;
+    const gpsKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
+      ? pos.coords.speed * 3.6 : null;
+    const speedKmh = gpsKmh ?? (dtS ? (movedM / dtS) * 3.6 : 0);
+    nav.pausePrevPoint = { ...point, t: now };
+    nav.speedKmh = speedKmh;
+    if (accuracy <= 60 && nav.pauseDetector.update({ t: now, speedKmh, movedM })) {
+      nav.manualPaused = false;
+      nav.pausePrevPoint = null;
+      nav.sampleFilter.reset({ ...point, t: now, speedKmh: 0 });
+      $("nav-pause").textContent = "一時停止";
+      toast("移動を検知したので、記録を自動で再開しました");
+      // fall through and record this sample
+    } else {
+      updateNavDisplay();
+      return;
+    }
   }
   if (accuracy > 60) {
     nav.gpsMessage = `GPS精度が低いため記録を待っています（誤差約${Math.round(accuracy)}m）`;
@@ -2418,17 +2433,13 @@ function onPosition(pos) {
     nav.speedKmh = Math.min(nav.speedKmh, sample.speedKmh);
   }
 
-  const pauseState = nav.autoPause.update({
-    t: now, speedKmh: sample.speedKmh, movedM: sample.rawMovedM,
-  });
-  const counting = pauseState === "moving";
-  if (counting) {
-    nav.distanceM += sample.movedM;
-    nav.maxSpeedKmh = Math.max(nav.maxSpeedKmh, sample.speedKmh);
-  }
+  // v28: no auto-pause — recording always counts while running.
+  nav.lastSpeedKmh = sample.speedKmh;
+  nav.distanceM += sample.movedM;
+  nav.maxSpeedKmh = Math.max(nav.maxSpeedKmh, sample.speedKmh);
 
   const lastTrack = nav.track[nav.track.length - 1];
-  const shouldRecordPoint = counting && (!lastTrack || sample.reanchored ||
+  const shouldRecordPoint = (!lastTrack || sample.reanchored ||
     haversine(lastTrack, point) >= 5 || now - lastTrack.t >= 10000);
   if (shouldRecordPoint) {
     if (lastTrack && haversine(lastTrack, point) >= 10 && sample.speedKmh >= 3) {
@@ -2533,8 +2544,8 @@ function startRecording(mode) {
     running: true, mode, manualPaused: false,
     startedAt: Date.now(), finishedElapsedMs: 0, lastTickAt: Date.now(),
     movingMs: 0, stoppedMs: 0, distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
-    lastPoint: null, lastRawPoint: null, track: [], progressM: 0,
-    autoPause: new AutoPause(), sampleFilter: new RideSampleFilter(),
+    lastPoint: null, lastRawPoint: null, pausePrevPoint: null, track: [], progressM: 0,
+    pauseDetector: new PauseResumeDetector(), lastSpeedKmh: 0, sampleFilter: new RideSampleFilter(),
     currentEle: null, headingDeg: null, gainM: null, hasFix: false, gpsMessage: "",
   });
   setRecordingUi(true);
@@ -2550,7 +2561,7 @@ function startRecording(mode) {
     const now = Date.now();
     const delta = now - nav.lastTickAt;
     nav.lastTickAt = now;
-    if (nav.manualPaused || nav.autoPause.state === "paused") nav.stoppedMs += delta;
+    if (nav.manualPaused || (nav.hasFix && isStoppedSpeed(nav.lastSpeedKmh))) nav.stoppedMs += delta;
     else nav.movingMs += delta;
     updateNavDisplay();
     if (rideNameModalMode === "finish" && !$("ride-name-modal").classList.contains("hidden")) {
@@ -2572,13 +2583,16 @@ $("nav-start").addEventListener("click", () => startRecording("route"));
 $("nav-pause").addEventListener("click", () => {
   if (!nav.running) return;
   nav.manualPaused = !nav.manualPaused;
+  nav.pauseDetector.reset();
+  nav.pausePrevPoint = null;
   if (!nav.manualPaused) {
     // Re-anchor at the current position so movement during the pause is
     // not counted as a jump, distance or track segment.
     const anchor = nav.lastRawPoint
       ? { ...nav.lastRawPoint, t: Date.now(), speedKmh: 0 } : null;
     nav.sampleFilter.reset(anchor);
-    nav.autoPause = new AutoPause();
+    nav.pauseDetector.reset();
+    nav.pausePrevPoint = null;
     nav.gpsMessage = "";
   }
   $("nav-pause").textContent = nav.manualPaused ? "再開" : "一時停止";

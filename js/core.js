@@ -125,8 +125,6 @@ export function nearestOnPath(point, path) {
   return best;
 }
 
-// Auto-pause state machine.
-// Feed it {t (ms), speedKmh, movedM (metres since last sample)} samples.
 // Ray-casting point-in-polygon; polygon is [{lat, lon}, ...] (open or
 // closed ring). Used to name the park a public toilet sits in.
 export function pointInPolygon(point, polygon) {
@@ -142,38 +140,40 @@ export function pointInPolygon(point, polygon) {
   return inside;
 }
 
-export class AutoPause {
-  constructor({ pauseBelowKmh = 3, pauseAfterMs = 5000, resumeAboveKmh = 4, resumeMovedM = 12 } = {}) {
-    this.pauseBelowKmh = pauseBelowKmh;
-    this.pauseAfterMs = pauseAfterMs;
+// Manual-pause resume detector. Recording never auto-pauses (v28: a
+// forgotten pause must not lose the ride); instead, while the rider has
+// manually paused, sustained movement auto-resumes recording.
+// Feed {t (ms), speedKmh, movedM}; returns true when recording should resume.
+export class PauseResumeDetector {
+  constructor({ resumeAboveKmh = 5, resumeAfterMs = 3000, resumeMovedM = 25 } = {}) {
     this.resumeAboveKmh = resumeAboveKmh;
+    this.resumeAfterMs = resumeAfterMs;
     this.resumeMovedM = resumeMovedM;
-    this.state = "moving"; // "moving" | "paused"
-    this.slowSince = null;
-    this.movedWhilePaused = 0;
+    this.fastSince = null;
+    this.movedM = 0;
   }
+  reset() { this.fastSince = null; this.movedM = 0; }
   update({ t, speedKmh, movedM = 0 }) {
-    if (this.state === "moving") {
-      if (speedKmh < this.pauseBelowKmh) {
-        if (this.slowSince === null) this.slowSince = t;
-        if (t - this.slowSince >= this.pauseAfterMs) {
-          this.state = "paused";
-          this.movedWhilePaused = 0;
-          this.slowSince = null;
-        }
-      } else {
-        this.slowSince = null;
+    if (speedKmh >= this.resumeAboveKmh) {
+      if (this.fastSince === null) this.fastSince = t;
+      this.movedM += movedM;
+      if (t - this.fastSince >= this.resumeAfterMs || this.movedM >= this.resumeMovedM) {
+        this.reset();
+        return true;
       }
     } else {
-      this.movedWhilePaused += movedM;
-      if (speedKmh >= this.resumeAboveKmh || this.movedWhilePaused >= this.resumeMovedM) {
-        this.state = "moving";
-        this.slowSince = null;
-        this.movedWhilePaused = 0;
-      }
+      this.fastSince = null;
+      this.movedM = 0;
     }
-    return this.state;
+    return false;
   }
+}
+
+// Stopped-time accounting only (never stops recording): below this speed
+// the timer counts time as stopped so moving average stays meaningful.
+export const STOPPED_BELOW_KMH = 3;
+export function isStoppedSpeed(speedKmh) {
+  return !(speedKmh >= STOPPED_BELOW_KMH);
 }
 
 export function averageSpeedKmh(distanceM, movingMs) {
