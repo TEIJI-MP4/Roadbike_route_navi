@@ -9,11 +9,12 @@ import {
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
   HeadingSmoother, unwrapAngleDeg, navZoomForSpeed, headingUpCenter,
+  mapRotationForHeading, routeAheadHeading, chooseNavHeading,
   modernizeMapStyle, basemapChoiceFor,
-} from "./core.js?v=30";
-import { db, newId, getSetting, setSetting } from "./db.js?v=30";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=30";
-import { createSyncManager } from "./sync.js?v=30";
+} from "./core.js?v=31";
+import { db, newId, getSetting, setSetting } from "./db.js?v=31";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=31";
+import { createSyncManager } from "./sync.js?v=31";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -2040,7 +2041,7 @@ function refreshHeadingLayout() {
 function applyMapRotation() {
   const el = map.getContainer();
   if (!isHeadingUpActive()) return;
-  const target = nav.displayHeadingDeg === null ? 0 : -nav.displayHeadingDeg;
+  const target = mapRotationForHeading(nav.displayHeadingDeg);
   nav.rotationDeg = unwrapAngleDeg(nav.rotationDeg, target);
   el.style.transform = `rotate(${nav.rotationDeg}deg)`;
 }
@@ -2048,8 +2049,8 @@ function applyMapRotation() {
 function updateCompass() {
   const rose = $("compass-rose");
   if (!rose) return;
-  const target = isHeadingUpActive() && nav.displayHeadingDeg !== null
-    ? -nav.displayHeadingDeg : 0;
+  const target = isHeadingUpActive()
+    ? mapRotationForHeading(nav.displayHeadingDeg) : 0;
   nav.compassDeg = unwrapAngleDeg(nav.compassDeg, target);
   rose.style.transform = `rotate(${nav.compassDeg}deg)`;
   $("orientation-btn").setAttribute("aria-pressed", String(nav.headingUp));
@@ -2225,31 +2226,42 @@ function onPosition(pos) {
     currentMarker.setLatLng([point.lat, point.lon]);
   }
 
-  // Heading for the heading-up map: GPS heading when moving, otherwise
-  // the bearing from a reference point ~10m back. Smoothed, and held
-  // while stopped, so the map neither jitters nor spins at lights.
+  // Heading for the heading-up map (v31): while navigating, align to
+  // the route ~40m ahead so the road itself runs up the screen, even
+  // at a standstill. Off-route (or free ride) falls back to actual
+  // movement, then GPS heading; below 5km/h neither is trusted and the
+  // last believable heading is held instead of a stale GPS fix.
   const gpsSpeedKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
     ? pos.coords.speed * 3.6 : null;
   const derivedKmh = prevRaw && now > prevRaw.t
     ? (haversine(prevRaw, point) / ((now - prevRaw.t) / 1000)) * 3.6 : 0;
   const rawSpeedKmh = gpsSpeedKmh ?? derivedKmh;
-  let headingCandidate = null;
-  if (typeof pos.coords.heading === "number" && pos.coords.heading >= 0 &&
-      rawSpeedKmh >= 3) {
-    headingCandidate = pos.coords.heading;
-    nav.headingRefPoint = { ...point, t: now };
-  } else if (nav.headingRefPoint && rawSpeedKmh >= 3 &&
-      haversine(nav.headingRefPoint, point) >= 10) {
-    headingCandidate = bearing(nav.headingRefPoint, point);
+  let movementHeadingDeg = null;
+  if (nav.headingRefPoint && haversine(nav.headingRefPoint, point) >= 10) {
+    movementHeadingDeg = bearing(nav.headingRefPoint, point);
     nav.headingRefPoint = { ...point, t: now };
   } else if (!nav.headingRefPoint) {
     nav.headingRefPoint = { ...point, t: now };
   }
-  if (nav.running && accuracy <= 60 && headingCandidate !== null) {
-    nav.headingDeg = headingCandidate;
-    nav.displayHeadingDeg = nav.headingSmoother.update(headingCandidate, rawSpeedKmh);
+  if (nav.running && accuracy <= 60) {
+    const route = nav.mode === "route"
+      ? routeAheadHeading(point, state.geometry) : null;
+    const chosen = chooseNavHeading({
+      routeHeadingDeg: route?.headingDeg ?? null,
+      movementHeadingDeg,
+      gpsHeadingDeg: typeof pos.coords.heading === "number" && pos.coords.heading >= 0
+        ? pos.coords.heading : null,
+      speedKmh: rawSpeedKmh,
+      lastHeadingDeg: nav.displayHeadingDeg,
+    });
+    if (chosen && chosen.source !== "held") {
+      nav.displayHeadingDeg = nav.headingSmoother.update(
+        chosen.headingDeg, rawSpeedKmh, { force: chosen.source === "route" });
+      // The 方位 readout shows the same heading the map is aligned to.
+      nav.headingDeg = nav.displayHeadingDeg;
+    }
   } else if (!nav.running && typeof pos.coords.heading === "number" &&
-      pos.coords.heading >= 0 && (pos.coords.speed ?? 0) > 0.5) {
+      pos.coords.heading >= 0 && (pos.coords.speed ?? 0) * 3.6 >= 5) {
     nav.headingDeg = pos.coords.heading;
   }
   updateMarkerArrow();
@@ -2385,7 +2397,8 @@ async function stopRecording() {
   try { await nav.wakeLock?.release(); } catch { /* ignore */ }
   nav.wakeLock = null;
   nav.speedKmh = 0;
-  nav.displayHeadingDeg = null; // arrow falls back to the raw heading
+  // Keep the last aligned heading: arrow and 方位 readout stay in
+  // agreement with the map instead of jumping to a raw GPS fix.
   updateMarkerArrow();
   nav.gpsMessage = "";
   $("nav-pause").textContent = "一時停止";
