@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=28">
+<link rel="stylesheet" href="css/styles.css?v=29">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v28</span>
+  <span class="version-badge" title="アプリのバージョン">v29</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -53,6 +53,15 @@
     <button id="map-fullscreen-btn" class="map-fab" aria-label="地図を全画面表示" title="地図を全画面表示"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
   </div>
+  <div id="nav-map-controls" class="nav-map-controls" aria-label="ナビ中の地図操作">
+    <button id="orientation-btn" class="map-fab orientation-btn" aria-label="進行方向を上にする（ヘディングアップ）と北を上にする（ノースアップ）の切替" aria-pressed="true" title="進行方向が上／北が上 の切替">
+      <span id="compass-rose" class="compass-rose" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2.5 15.2 12 12 9.8 8.8 12z" fill="#d93025"/><path d="M12 21.5 8.8 12 12 14.2 15.2 12z" fill="#90a4ae"/><text x="12" y="8.6" text-anchor="middle" font-size="6.5" font-weight="800" fill="#fff">N</text></svg></span>
+    </button>
+    <button id="nav-zoom-in" class="map-fab nav-zoom-btn" aria-label="地図を拡大" title="地図を拡大">＋</button>
+    <button id="nav-zoom-out" class="map-fab nav-zoom-btn" aria-label="地図を縮小" title="地図を縮小">－</button>
+    <button id="nav-zoom-auto" class="map-fab nav-zoom-auto hidden" aria-label="速度に合わせた自動ズームに戻す" title="自動ズームに戻す">自動</button>
+  </div>
+  <div id="map-attribution-overlay" class="map-attribution-overlay hidden">OpenFreeMap © OpenMapTiles Data from OpenStreetMap</div>
   <div id="access-legend" class="access-legend hidden" role="group" aria-label="地下道・自転車通行の凡例">
     <div class="access-legend-head"><strong>地下道・跨線橋・自転車通行</strong>
       <button id="access-refresh-btn" class="btn small-btn" type="button">この範囲で再取得</button>
@@ -227,7 +236,7 @@
       <button id="nav-pause" class="btn big hidden">一時停止</button>
       <button id="nav-finish" class="btn danger big hidden">終了して保存</button>
     </div>
-    <p class="note">「記録開始」はルートがなくても使え、走った軌跡・距離・走行／経過／停止時間・平均／最高速度・獲得標高を履歴へ保存します。「ナビ開始」は計算済みルートの案内付きです。時速3km未満が5秒続くと自動で計測を止め、動き出すと再開します。GPSが跳んだときの異常な速度・距離は自動で除きます。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
+    <p class="note">「記録開始」はルートがなくても使え、走った軌跡・距離・走行／経過／停止時間・平均／最高速度・獲得標高を履歴へ保存します。「ナビ開始」は計算済みルートの案内付きです。記録中は進行方向が画面の上になるヘディングアップ表示が初期設定で、現在地は画面の下寄りに矢印で出て、地図は速度に合わせて自動で拡大・縮小します（左のコンパスボタンで北が上の表示に切替、＋／－で手動ズーム、「自動」で自動ズームに戻ります）。記録は自動では止まらず、停止時間は別に数えます。手動で一時停止したまま走り出すと自動で再開します。GPSが跳んだときの異常な速度・距離は自動で除きます。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
   </section>
 
   <!-- ===== History ===== -->
@@ -288,7 +297,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v28</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v29</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -386,6 +395,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=28"></script>
+<script type="module" src="js/app.js?v=29"></script>
 </body>
 </html>

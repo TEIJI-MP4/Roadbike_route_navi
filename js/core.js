@@ -542,6 +542,125 @@ export function compassLabel(deg) {
   return COMPASS_16[idx];
 }
 
+// ---- Heading-up navigation (v29) ----
+// Pure helpers for rotating the map so the direction of travel is up,
+// cycle-computer style. The UI rotates the whole Leaflet container with
+// CSS (basemap + route line + markers together, so overlays can never
+// drift from the basemap, and the raster fallback rotates identically).
+
+export function normalizeHeading(deg) {
+  if (!Number.isFinite(deg)) return null;
+  return ((deg % 360) + 360) % 360;
+}
+
+// Signed shortest turn from one heading to another, in (-180, 180].
+export function headingDeltaDeg(fromDeg, toDeg) {
+  const from = normalizeHeading(fromDeg);
+  const to = normalizeHeading(toDeg);
+  if (from === null || to === null) return 0;
+  let diff = to - from;
+  if (diff > 180) diff -= 360;
+  if (diff <= -180) diff += 360;
+  return diff;
+}
+
+// Smooths raw GPS heading so the map does not jitter or snap around.
+// Below minSpeedKmh the last heading is held (GPS heading is meaningless
+// at a standstill); each update moves only part-way toward the new
+// heading and never more than maxStepDeg, so a corner sweeps round
+// over about a second instead of jumping.
+export class HeadingSmoother {
+  constructor({ minSpeedKmh = 3, alpha = 0.4, maxStepDeg = 30, deadbandDeg = 1.5 } = {}) {
+    this.minSpeedKmh = minSpeedKmh;
+    this.alpha = alpha;
+    this.maxStepDeg = maxStepDeg;
+    this.deadbandDeg = deadbandDeg;
+    this.headingDeg = null;
+  }
+  reset(headingDeg = null) {
+    this.headingDeg = normalizeHeading(headingDeg);
+    return this.headingDeg;
+  }
+  update(headingDeg, speedKmh) {
+    const target = normalizeHeading(headingDeg);
+    if (target === null) return this.headingDeg;
+    if (this.headingDeg === null) {
+      // First believable heading: adopt it even from a slow start so the
+      // map is oriented before the rider is properly moving.
+      if (speedKmh >= 1) this.headingDeg = target;
+      return this.headingDeg;
+    }
+    if (!(speedKmh >= this.minSpeedKmh)) return this.headingDeg; // hold while stopped/slow
+    const diff = headingDeltaDeg(this.headingDeg, target);
+    if (Math.abs(diff) < this.deadbandDeg) return this.headingDeg;
+    const step = Math.max(-this.maxStepDeg,
+      Math.min(this.maxStepDeg, diff * this.alpha));
+    this.headingDeg = normalizeHeading(this.headingDeg + step);
+    return this.headingDeg;
+  }
+}
+
+// Cumulative (unwrapped) angle nearest to the previous one, so a CSS
+// rotate() transition always takes the short way round instead of
+// spinning back through 360 degrees at the north crossing.
+export function unwrapAngleDeg(previousDeg, targetDeg) {
+  const target = normalizeHeading(targetDeg);
+  if (target === null) return previousDeg ?? 0;
+  if (!Number.isFinite(previousDeg)) return target > 180 ? target - 360 : target;
+  return previousDeg + headingDeltaDeg(previousDeg, target);
+}
+
+// Automatic navigation zoom: zoomed right in at low speed (a phone-width
+// screen shows roughly 190m across at z18, 270m at z17.5 around
+// latitude 35), easing out as speed rises so more road ahead is visible.
+// Hysteresis: if the current zoom is already within half a level of the
+// target, keep it, so hovering near a band edge does not pump the zoom.
+export function navZoomForSpeed(speedKmh, currentZoom = null) {
+  const kmh = Number.isFinite(speedKmh) && speedKmh > 0 ? speedKmh : 0;
+  const target = kmh < 8 ? 18
+    : kmh < 18 ? 17.5
+    : kmh < 30 ? 17
+    : 16.5;
+  if (Number.isFinite(currentZoom) && Math.abs(currentZoom - target) <= 0.5) {
+    return currentZoom;
+  }
+  return target;
+}
+
+// Ground metres per screen pixel for Web Mercator at a latitude/zoom.
+export function metersPerPixel(lat, zoom) {
+  return (156543.03392 * Math.cos(rad(lat))) / 2 ** zoom;
+}
+
+// Point reached by travelling distM metres from `point` along a bearing.
+export function destinationPoint(point, bearingDeg, distM) {
+  const delta = distM / R;
+  const theta = rad(bearingDeg);
+  const phi1 = rad(point.lat);
+  const lambda1 = rad(point.lon);
+  const phi2 = Math.asin(
+    Math.sin(phi1) * Math.cos(delta) +
+    Math.cos(phi1) * Math.sin(delta) * Math.cos(theta));
+  const lambda2 = lambda1 + Math.atan2(
+    Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+    Math.cos(delta) - Math.sin(phi1) * Math.sin(phi2));
+  return { lat: (phi2 * 180) / Math.PI, lon: (lambda2 * 180) / Math.PI };
+}
+
+// Map centre for heading-up: ahead of the rider along the heading, so
+// the rider marker sits low on screen (riderYRatio of the viewport
+// height) and most of the map shows the road ahead, like a cycle
+// computer. With no heading yet the rider stays centred.
+export function headingUpCenter(point, headingDeg, zoom, viewportHeightPx, riderYRatio = 0.68) {
+  const heading = normalizeHeading(headingDeg);
+  if (heading === null || !Number.isFinite(viewportHeightPx) || viewportHeightPx <= 0) {
+    return { lat: point.lat, lon: point.lon };
+  }
+  const offsetPx = Math.max(0, riderYRatio - 0.5) * viewportHeightPx;
+  const offsetM = offsetPx * metersPerPixel(point.lat, zoom);
+  return destinationPoint(point, heading, offsetM);
+}
+
 // How far a tapped point may be from the nearest rideable road before we
 // refuse to place a pin. Zoomed out, one finger tap covers many metres,
 // so the allowance grows a little; the pin still always lands ON a road.

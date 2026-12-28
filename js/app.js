@@ -8,10 +8,11 @@ import {
   planRouteSegments, buildStraightSteps, combineRouteParts,
   encodeShareRoute, decodeShareRoute, visibleSyncRecords, makeSyncTombstone, touchSyncRecord, mergeSyncRecords,
   clampInsertIndex, insertWaypointAt, buildSavedRouteRecord, detectRouteBacktrack, routeProfileFor,
-} from "./core.js?v=28";
-import { db, newId, getSetting, setSetting } from "./db.js?v=28";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=28";
-import { createSyncManager } from "./sync.js?v=28";
+  HeadingSmoother, unwrapAngleDeg, navZoomForSpeed, headingUpCenter,
+} from "./core.js?v=29";
+import { db, newId, getSetting, setSetting } from "./db.js?v=29";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=29";
+import { createSyncManager } from "./sync.js?v=29";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -161,6 +162,10 @@ const map = L.map("map", {
   // overzoomed (no extra downloads); the raster fallback overzooms its
   // z18 tiles the same way.
   maxZoom: 19,
+  // Half-level zooms so navigation can sit at z17.5 (about 270m across a
+  // phone screen) instead of jumping between z17 and z18.
+  zoomSnap: 0.5,
+  zoomDelta: 0.5,
   maxBounds: [[TARGET_BBOX.minLat - 0.15, TARGET_BBOX.minLon - 0.15], [TARGET_BBOX.maxLat + 0.15, TARGET_BBOX.maxLon + 0.15]],
   zoomControl: true,
 });
@@ -751,6 +756,7 @@ $("layer-btn").addEventListener("click", async () => {
   } finally {
     btn.disabled = false;
     refreshRideDetailBaseMap();
+    if (typeof updateAttributionOverlay === "function") updateAttributionOverlay();
   }
 });
 
@@ -1207,6 +1213,7 @@ function fireLongPress(clientX, clientY) {
 
 const mapEl = map.getContainer();
 mapEl.addEventListener("pointerdown", (e) => {
+  if (nav.running) return; // no pin editing while recording/navigating
   if (e.button !== undefined && e.button !== 0) return; // primary button / touch only
   if (pressState) { cancelLongPress(); return; } // second finger: pinch, not a press
   if (e.target.closest(".leaflet-marker-icon, .leaflet-control, .leaflet-popup")) return;
@@ -1243,12 +1250,14 @@ map.on("movestart", () => { if (pressState && !pressState.fired) cancelLongPress
 // both this and the pointer timer fire for the same press.
 mapEl.addEventListener("contextmenu", (e) => {
   e.preventDefault();
+  if (nav.running) return;
   if (e.target.closest(".leaflet-marker-icon, .leaflet-control, .leaflet-popup")) return;
   if (pressState) pressState.fired = true;
   fireLongPress(e.clientX, e.clientY);
 });
 
 map.on("click", async (e) => {
+  if (nav.running) return; // taps while riding must not drop pins
   // The release after a long press also fires a Leaflet click at (nearly)
   // the same spot: ignore that one, but not a deliberate tap elsewhere.
   if (Date.now() < suppressMapClickUntil && suppressMapClickPoint &&
@@ -1355,10 +1364,19 @@ function setMapFullscreen(on) {
   $("fs-overlay").classList.toggle("hidden", !on);
   setTimeout(() => map.invalidateSize(), 60);
   setTimeout(() => map.invalidateSize(), 350);
+  // Heading-up rotation box is sized from the wrap; refit it too.
+  setTimeout(() => { if (typeof refreshHeadingLayout === "function") refreshHeadingLayout(); }, 70);
 }
 $("fullscreen-btn").addEventListener("click", () => setMapFullscreen(true));
 $("map-fullscreen-btn").addEventListener("click", () => setMapFullscreen(!state.fullscreen));
 $("locate-btn").addEventListener("click", () => {
+  if (nav.running) {
+    // While riding, locate = re-centre on the rider + back to auto zoom.
+    nav.manualZoom = false;
+    $("nav-zoom-auto").classList.add("hidden");
+    if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh);
+    return;
+  }
   if (currentMarker) {
     map.setView(currentMarker.getLatLng(), Math.max(map.getZoom(), 15));
     return;
@@ -2314,7 +2332,182 @@ const nav = {
   pauseDetector: new PauseResumeDetector(), lastSpeedKmh: 0, sampleFilter: new RideSampleFilter(),
   progressM: 0, currentEle: null, headingDeg: null, gainM: null,
   hasFix: false, gpsMessage: "",
+  // Heading-up (v29): direction of travel up, rider low on screen,
+  // speed-based auto zoom. headingUp is the rider's preference
+  // (persisted); rotation only applies while recording.
+  headingUp: true, headingSmoother: new HeadingSmoother(),
+  displayHeadingDeg: null, rotationDeg: 0, compassDeg: 0,
+  headingRefPoint: null, manualZoom: false, hasFollowed: false, programmaticZoom: false,
 };
+
+
+// ---- Heading-up map rotation (v29) ----
+// The whole Leaflet container is enlarged to the wrap's diagonal and
+// CSS-rotated by -heading. Basemap (vector or raster), route/track
+// lines and markers all live inside it, so overlays cannot drift from
+// the basemap; labels rotate with the map like a cycle computer.
+// Leaflet's own drag/pinch maths assumes an unrotated container, so
+// those gestures are disabled while rotated and zoom is provided by
+// the unrotated +/- buttons (manual zoom then holds until "自動" or
+// the locate button returns to speed-based auto zoom).
+let headingLayoutActive = false;
+
+function isHeadingUpActive() {
+  return nav.running && nav.headingUp;
+}
+
+function updateAttributionOverlay() {
+  const el = $("map-attribution-overlay");
+  if (!el) return;
+  // The Leaflet attribution control sits inside the rotated box (off
+  // screen), so show the same credit unrotated while heading-up.
+  el.innerHTML = baseKind === "raster"
+    ? '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+    : MAP_ATTRIBUTION;
+  el.classList.toggle("hidden", !isHeadingUpActive());
+}
+
+function layoutHeadingMap() {
+  const wrap = $("map-wrap");
+  const el = map.getContainer();
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  if (!w || !h) return;
+  const diag = Math.ceil(Math.hypot(w, h)) + 2;
+  el.style.width = `${diag}px`;
+  el.style.height = `${diag}px`;
+  el.style.marginLeft = `${-diag / 2}px`;
+  el.style.marginTop = `${-diag / 2}px`;
+  map.invalidateSize({ pan: false });
+}
+
+function refreshHeadingLayout() {
+  if (isHeadingUpActive()) layoutHeadingMap();
+}
+
+function applyMapRotation() {
+  const el = map.getContainer();
+  if (!isHeadingUpActive()) return;
+  const target = nav.displayHeadingDeg === null ? 0 : -nav.displayHeadingDeg;
+  nav.rotationDeg = unwrapAngleDeg(nav.rotationDeg, target);
+  el.style.transform = `rotate(${nav.rotationDeg}deg)`;
+}
+
+function updateCompass() {
+  const rose = $("compass-rose");
+  if (!rose) return;
+  const target = isHeadingUpActive() && nav.displayHeadingDeg !== null
+    ? -nav.displayHeadingDeg : 0;
+  nav.compassDeg = unwrapAngleDeg(nav.compassDeg, target);
+  rose.style.transform = `rotate(${nav.compassDeg}deg)`;
+  $("orientation-btn").setAttribute("aria-pressed", String(nav.headingUp));
+}
+
+function updateMarkerArrow() {
+  const arrow = currentMarker?.getElement()?.querySelector(".current-arrow");
+  if (arrow) {
+    arrow.style.transform = `rotate(${nav.displayHeadingDeg ?? nav.headingDeg ?? 0}deg)`;
+  }
+}
+
+function setMapGesturesEnabled(enabled) {
+  for (const handler of [map.dragging, map.touchZoom, map.doubleClickZoom,
+    map.boxZoom, map.scrollWheelZoom, map.keyboard]) {
+    if (!handler) continue;
+    if (enabled) handler.enable(); else handler.disable();
+  }
+}
+
+function applyMapOrientation() {
+  const active = isHeadingUpActive();
+  const el = map.getContainer();
+  document.body.classList.toggle("heading-up", active);
+  if (active) {
+    if (!headingLayoutActive) {
+      // Snap to the current heading without a long spin on entry.
+      el.style.transition = "none";
+      layoutHeadingMap();
+      applyMapRotation();
+      void el.offsetWidth;
+      el.style.transition = "transform .7s linear";
+      headingLayoutActive = true;
+    } else {
+      layoutHeadingMap();
+      applyMapRotation();
+    }
+    setMapGesturesEnabled(false);
+  } else if (headingLayoutActive) {
+    headingLayoutActive = false;
+    el.style.transition = "none";
+    el.style.transform = "";
+    el.style.width = "";
+    el.style.height = "";
+    el.style.marginLeft = "";
+    el.style.marginTop = "";
+    nav.rotationDeg = 0;
+    setMapGesturesEnabled(true);
+    map.invalidateSize({ pan: false });
+  }
+  updateCompass();
+  updateAttributionOverlay();
+}
+
+// Keep the rider on screen: centred in north-up, low on screen with
+// the road ahead filling the map in heading-up. Zoom follows speed
+// unless the rider has zoomed manually.
+function followRider(point, speedKmh, forceZoom = null) {
+  if (!nav.running || !point) return;
+  const zoom = forceZoom ?? (nav.manualZoom
+    ? map.getZoom()
+    : navZoomForSpeed(speedKmh, nav.hasFollowed ? map.getZoom() : null));
+  const center = isHeadingUpActive()
+    ? headingUpCenter(point, nav.displayHeadingDeg, zoom, $("map-wrap").clientHeight)
+    : point;
+  if (!nav.hasFollowed || Math.abs(zoom - map.getZoom()) >= 0.5) {
+    nav.programmaticZoom = true;
+    map.setView([center.lat, center.lon], zoom, { animate: true });
+  } else {
+    map.panTo([center.lat, center.lon], { animate: true, duration: 0.8 });
+  }
+  nav.hasFollowed = true;
+}
+
+function setManualZoom(delta) {
+  if (!nav.running) return;
+  nav.manualZoom = true;
+  $("nav-zoom-auto").classList.remove("hidden");
+  const zoom = Math.max(8, Math.min(19, map.getZoom() + delta));
+  if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh, zoom);
+  else { nav.programmaticZoom = true; map.setZoom(zoom); }
+}
+
+$("orientation-btn").addEventListener("click", () => {
+  nav.headingUp = !nav.headingUp;
+  setSetting("headingUp", nav.headingUp).catch(() => {});
+  applyMapOrientation();
+  if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh);
+  toast(nav.headingUp
+    ? "進行方向が上の表示にしました"
+    : "北が上の表示にしました");
+});
+$("nav-zoom-in").addEventListener("click", () => setManualZoom(0.5));
+$("nav-zoom-out").addEventListener("click", () => setManualZoom(-0.5));
+$("nav-zoom-auto").addEventListener("click", () => {
+  nav.manualZoom = false;
+  $("nav-zoom-auto").classList.add("hidden");
+  if (nav.lastRawPoint) followRider(nav.lastRawPoint, nav.speedKmh);
+  toast("速度に合わせた自動ズームに戻しました");
+});
+window.addEventListener("resize", () => refreshHeadingLayout());
+// A pinch/wheel zoom the rider makes themselves (north-up) also counts
+// as manual zoom: auto zoom must not fight it on the next GPS fix.
+map.on("zoomstart", () => {
+  if (nav.running && !nav.programmaticZoom && !nav.manualZoom) {
+    nav.manualZoom = true;
+    $("nav-zoom-auto").classList.remove("hidden");
+  }
+});
+map.on("zoomend", () => { nav.programmaticZoom = false; });
 
 function navElapsedMs(now = Date.now()) {
   return nav.running ? now - nav.startedAt : nav.finishedElapsedMs;
@@ -2330,8 +2523,9 @@ function updateNavDisplay() {
     : "--";
   $("nav-gain").textContent = nav.gainM === null ? "--" : String(Math.round(nav.gainM));
   $("nav-ele").textContent = nav.currentEle === null ? "--" : String(Math.round(nav.currentEle));
-  $("nav-heading").textContent = nav.headingDeg === null
-    ? "--" : `${compassLabel(nav.headingDeg)} ${Math.round(nav.headingDeg)}°`;
+  const shownHeading = nav.displayHeadingDeg ?? nav.headingDeg;
+  $("nav-heading").textContent = shownHeading === null
+    ? "--" : `${compassLabel(shownHeading)} ${Math.round(shownHeading)}°`;
   $("nav-moving").textContent = formatDuration(nav.movingMs);
   $("nav-elapsed").textContent = formatDuration(navElapsedMs());
   $("nav-stopped").textContent = formatDuration(nav.stoppedMs);
@@ -2360,27 +2554,60 @@ function onPosition(pos) {
   const now = pos.timestamp || Date.now();
   const point = { lat: pos.coords.latitude, lon: pos.coords.longitude };
   const accuracy = pos.coords.accuracy ?? 999;
+  const prevRaw = nav.lastRawPoint;
   nav.lastRawPoint = { ...point, t: now };
 
   if (!currentMarker) {
     currentMarker = L.marker([point.lat, point.lon], {
       interactive: false, keyboard: false, zIndexOffset: 1000,
-      icon: L.divIcon({ className: "", html: '<div class="current-dot"><span class="current-pulse"></span></div>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+      icon: L.divIcon({
+        className: "",
+        html: '<div class="current-arrow-wrap"><span class="current-pulse"></span>' +
+          '<span class="current-arrow"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true">' +
+          '<circle cx="12" cy="12" r="10.5" fill="#1a73e8" stroke="#fff" stroke-width="2.4"/>' +
+          '<path d="M12 5.2 16 15.4 12 13 8 15.4z" fill="#fff"/></svg></span></div>',
+        iconSize: [34, 34], iconAnchor: [17, 17],
+      }),
     }).addTo(map);
   } else {
     currentMarker.setLatLng([point.lat, point.lon]);
   }
+
+  // Heading for the heading-up map: GPS heading when moving, otherwise
+  // the bearing from a reference point ~10m back. Smoothed, and held
+  // while stopped, so the map neither jitters nor spins at lights.
+  const gpsSpeedKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
+    ? pos.coords.speed * 3.6 : null;
+  const derivedKmh = prevRaw && now > prevRaw.t
+    ? (haversine(prevRaw, point) / ((now - prevRaw.t) / 1000)) * 3.6 : 0;
+  const rawSpeedKmh = gpsSpeedKmh ?? derivedKmh;
+  let headingCandidate = null;
+  if (typeof pos.coords.heading === "number" && pos.coords.heading >= 0 &&
+      rawSpeedKmh >= 3) {
+    headingCandidate = pos.coords.heading;
+    nav.headingRefPoint = { ...point, t: now };
+  } else if (nav.headingRefPoint && rawSpeedKmh >= 3 &&
+      haversine(nav.headingRefPoint, point) >= 10) {
+    headingCandidate = bearing(nav.headingRefPoint, point);
+    nav.headingRefPoint = { ...point, t: now };
+  } else if (!nav.headingRefPoint) {
+    nav.headingRefPoint = { ...point, t: now };
+  }
+  if (nav.running && accuracy <= 60 && headingCandidate !== null) {
+    nav.headingDeg = headingCandidate;
+    nav.displayHeadingDeg = nav.headingSmoother.update(headingCandidate, rawSpeedKmh);
+  } else if (!nav.running && typeof pos.coords.heading === "number" &&
+      pos.coords.heading >= 0 && (pos.coords.speed ?? 0) > 0.5) {
+    nav.headingDeg = pos.coords.heading;
+  }
+  updateMarkerArrow();
   if (nav.running) {
-    // Follow the rider; zoom in once on the first fix so the track and
-    // surrounding streets are readable without touching the screen.
-    if (!nav.hasFix) map.setView([point.lat, point.lon], Math.max(map.getZoom(), 16));
-    else map.panTo([point.lat, point.lon], { animate: true });
+    applyMapRotation();
+    updateCompass();
+    followRider(point, nav.hasFix ? nav.speedKmh : rawSpeedKmh);
   }
 
   if (typeof pos.coords.altitude === "number") nav.currentEle = pos.coords.altitude;
-  if (typeof pos.coords.heading === "number" && pos.coords.heading >= 0 && (pos.coords.speed ?? 0) > 0.5) {
-    nav.headingDeg = pos.coords.heading;
-  }
   if (!nav.running) { updateNavDisplay(); return; }
   if (nav.manualPaused) {
     // Forgotten-pause guard (v28): sustained movement auto-resumes so a
@@ -2413,8 +2640,6 @@ function onPosition(pos) {
   nav.gpsMessage = "";
   nav.hasFix = true;
 
-  const gpsSpeedKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
-    ? pos.coords.speed * 3.6 : null;
   const sample = nav.sampleFilter.update({
     lat: point.lat, lon: point.lon, t: now, gpsSpeedKmh, accuracyM: accuracy,
   });
@@ -2442,9 +2667,6 @@ function onPosition(pos) {
   const shouldRecordPoint = (!lastTrack || sample.reanchored ||
     haversine(lastTrack, point) >= 5 || now - lastTrack.t >= 10000);
   if (shouldRecordPoint) {
-    if (lastTrack && haversine(lastTrack, point) >= 10 && sample.speedKmh >= 3) {
-      nav.headingDeg = bearing(lastTrack, point);
-    }
     nav.track.push({
       lat: point.lat, lon: point.lon, t: now,
       ele: typeof pos.coords.altitude === "number" ? pos.coords.altitude : undefined,
@@ -2485,6 +2707,10 @@ window.addEventListener("beforeunload", (event) => {
 
 function setRecordingUi(running) {
   document.body.classList.toggle("nav-active", running);
+  // Apply/remove heading-up rotation for the new recording state.
+  // Layout needs the nav-active map height, so run after the class
+  // toggle has taken effect.
+  requestAnimationFrame(() => applyMapOrientation());
   document.body.classList.toggle("free-ride-active", running && nav.mode === "free");
   $("record-start-options").classList.toggle("hidden", running);
   $("nav-pause").classList.toggle("hidden", !running);
@@ -2507,6 +2733,8 @@ async function stopRecording() {
   try { await nav.wakeLock?.release(); } catch { /* ignore */ }
   nav.wakeLock = null;
   nav.speedKmh = 0;
+  nav.displayHeadingDeg = null; // arrow falls back to the raw heading
+  updateMarkerArrow();
   nav.gpsMessage = "";
   $("nav-pause").textContent = "一時停止";
   updateNavDisplay();
@@ -2547,7 +2775,11 @@ function startRecording(mode) {
     lastPoint: null, lastRawPoint: null, pausePrevPoint: null, track: [], progressM: 0,
     pauseDetector: new PauseResumeDetector(), lastSpeedKmh: 0, sampleFilter: new RideSampleFilter(),
     currentEle: null, headingDeg: null, gainM: null, hasFix: false, gpsMessage: "",
+    headingSmoother: new HeadingSmoother(), displayHeadingDeg: null,
+    rotationDeg: 0, compassDeg: 0, headingRefPoint: null,
+    manualZoom: false, hasFollowed: false, programmaticZoom: false,
   });
+  $("nav-zoom-auto").classList.add("hidden");
   setRecordingUi(true);
   window.scrollTo(0, 0);
   setTimeout(() => map.invalidateSize(), 60);
@@ -3233,6 +3465,8 @@ $("clear-tiles-btn").addEventListener("click", async () => {
 async function init() {
   state.avgSpeedKmh = await getSetting("avgSpeedKmh", 20);
   $("avg-speed").value = String(state.avgSpeedKmh);
+  nav.headingUp = await getSetting("headingUp", true);
+  updateCompass();
   state.dataSaver = await getSetting("dataSaver", true);
   $("data-saver").checked = state.dataSaver;
   applyDataSaver();

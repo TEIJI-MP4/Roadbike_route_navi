@@ -816,3 +816,56 @@ body.nav-active .access-legend { display: none; }
 @media (max-width: 560px) {
   .ride-track-map { height: min(62vw, 340px); min-height: 260px; border-radius: 14px; }
 }
+
+/* ---- v29: heading-up navigation (direction of travel up) ----
+   The whole Leaflet container (basemap + route/track lines + markers)
+   is enlarged to the viewport diagonal and CSS-rotated, so overlays can
+   never drift from the basemap and the raster fallback rotates the
+   same way. Map labels rotate with the map, like a cycle computer.
+   While rotated, Leaflet drag/pinch coordinates would be wrong, so
+   those are disabled in JS and zoom is via the on-screen +/- buttons;
+   the Leaflet zoom/attribution controls (inside the rotated box) are
+   replaced by unrotated overlays. */
+body.nav-active #map-wrap {
+  height: 48vh; height: 48dvh; min-height: 240px;
+  overflow: hidden; background: #edf3f6;
+}
+body.nav-active #map { height: 100%; min-height: 0; }
+body.map-fullscreen #map-wrap { height: auto; min-height: 0; }
+body.heading-up #map {
+  position: absolute; left: 50%; top: 50%;
+  /* width/height/margins/transform are set from JS (diagonal square) */
+  will-change: transform;
+}
+body.heading-up .leaflet-control-zoom,
+body.heading-up .leaflet-control-attribution { display: none; }
+body.nav-active .leaflet-control-zoom { display: none; }
+.map-attribution-overlay {
+  position: absolute; right: 4px; bottom: 4px; z-index: 845;
+  font-size: 10px; color: #607d8b; background: rgba(255,255,255,.75);
+  padding: 1px 5px; border-radius: 4px; pointer-events: auto;
+}
+.map-attribution-overlay a { color: #0277bd; text-decoration: none; }
+.nav-map-controls {
+  position: absolute; left: 8px; top: 96px; z-index: 855;
+  display: none; flex-direction: column; gap: 8px;
+}
+body.nav-active .nav-map-controls { display: flex; }
+.nav-map-controls .map-fab { width: 44px; height: 44px; }
+.orientation-btn[aria-pressed="true"] {
+  background: var(--sky-pale);
+  box-shadow: inset 0 0 0 1.5px var(--sky), var(--shadow);
+}
+.compass-rose { display: flex; transition: transform .7s linear; }
+.nav-zoom-btn { font-size: 22px; font-weight: 700; color: #3c4043; line-height: 1; }
+.nav-zoom-auto { font-size: 12.5px; font-weight: 800; color: var(--sky-ink); }
+/* Current position as a heading arrow (rotated in JS to the smoothed
+   heading; in heading-up that makes it point straight up on screen). */
+.current-arrow-wrap { position: relative; width: 34px; height: 34px; }
+.current-arrow {
+  position: absolute; inset: 0; display: flex;
+  align-items: center; justify-content: center;
+  transition: transform .7s linear;
+}
+.current-arrow svg { filter: drop-shadow(0 1px 4px rgba(0,0,0,.45)); }
+.current-arrow-wrap .current-pulse { inset: -6px; }
