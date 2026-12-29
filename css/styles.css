@@ -102,7 +102,10 @@ select { padding: 9px; border: 1px solid var(--line); border-radius: 10px; backg
 .nav-cell.hero .nav-value { font-size: 72px; }
 .unit { font-size: 13px; color: var(--muted); }
 .nav-status { text-align: center; font-size: 16px; font-weight: 700; margin: 14px 0 4px; }
-.off-route { text-align: center; color: var(--red); font-weight: 700; }
+.off-route { text-align: center; color: var(--red); font-weight: 700; border: 2px solid var(--red); border-radius: 14px; padding: 10px 12px; margin: 8px 0; background: var(--card); }
+.off-route-main { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 17px; }
+.off-route-arrow { display: inline-flex; transition: transform .3s ease; }
+.off-route-note { color: var(--muted); font-weight: 600; font-size: 13px; margin: 6px 0 8px; }
 .setting-row {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; font-size: 15px;
@@ -505,7 +508,7 @@ h1, h2, .tab, .btn, .map-chip { font-weight: 600; }
 .gpin.start span { color: var(--sky-ink); }
 .gpin.goal span { color: #202124; }
 .turn-arrow { color: #fff; }
-.off-route svg { vertical-align: -3px; }
+
 
 /* ---- v10: elevation gain as a single clear value ---- */
 .gain-value { font-size: 26px; line-height: 1.15; }

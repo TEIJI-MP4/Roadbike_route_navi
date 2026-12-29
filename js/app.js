@@ -13,10 +13,11 @@ import {
   NAV_TILT_DEG, navTiltPerspectivePx, navTiltOversize, nav3dRiderYRatio, navMapTransform,
   modernizeMapStyle, basemapChoiceFor, glBasemapErrorIsFatal,
   gradientProfile, liveGradientPct, formatGradientPct, gradientColor,
-} from "./core.js?v=34";
-import { db, newId, getSetting, setSetting } from "./db.js?v=34";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=34";
-import { createSyncManager } from "./sync.js?v=34";
+  offRouteGuidance, relativeBearingDeg, OFF_ROUTE_THRESHOLD_M,
+} from "./core.js?v=35";
+import { db, newId, getSetting, setSetting } from "./db.js?v=35";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=35";
+import { createSyncManager } from "./sync.js?v=35";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -494,6 +495,14 @@ const trackCasing = L.polyline([], { color: "#ffffff", weight: 8, opacity: 0.9 }
 // Recorded track is orange so it stays distinct from the blue planned route.
 const trackLine = L.polyline([], { color: "#ef6c00", weight: 5, opacity: 0.95 }).addTo(map);
 const shieldLayer = L.layerGroup().addTo(map);
+// Off-route rejoin guidance (v35): dashed line to the nearest route
+// point plus a ring marker there. Pure geometry, works offline.
+const rejoinLine = L.polyline([], {
+  color: "#d32f2f", weight: 4, opacity: 0.9, dashArray: "3 9", lineCap: "round",
+}).addTo(map);
+const rejoinMarker = L.circleMarker([0, 0], {
+  radius: 10, color: "#d32f2f", weight: 3, fillColor: "#ffffff", fillOpacity: 0.9,
+});
 const manualPreview = L.polyline([], {
   color: "#ef6c00", weight: 4, opacity: 0.85, dashArray: "2 8", lineCap: "round",
 }).addTo(map);
@@ -2120,7 +2129,7 @@ const nav = {
   distanceM: 0, maxSpeedKmh: 0, speedKmh: 0,
   lastPoint: null, lastRawPoint: null, pausePrevPoint: null, track: [],
   pauseDetector: new PauseResumeDetector(), lastSpeedKmh: 0, sampleFilter: new RideSampleFilter(),
-  progressM: 0, currentEle: null, headingDeg: null, gainM: null,
+  progressM: 0, offRoute: null, currentEle: null, headingDeg: null, gainM: null,
   hasFix: false, gpsMessage: "",
   // Heading-up (v29): direction of travel up, rider low on screen,
   // speed-based auto zoom. headingUp is the rider's preference
@@ -2202,6 +2211,8 @@ function applyMapRotation() {
     tiltDeg: nav.tilt3d ? NAV_TILT_DEG : 0,
     perspectivePx: navTiltPerspectivePx($("map-wrap").clientHeight),
   });
+  // Keep the off-route arrow screen-relative as heading/mode changes.
+  if (nav.offRoute) renderOffRoute();
 }
 
 function updateCompass() {
@@ -2536,12 +2547,92 @@ function onPosition(pos) {
   if (nav.mode === "route" && state.geometry.length > 1) {
     const near = nearestOnPath(point, state.geometry);
     nav.progressM = Math.max(nav.progressM, Math.min(near.progress, state.distanceM || near.progress));
-    $("off-route").classList.toggle("hidden", near.distance <= 60);
+    nav.offRoute = offRouteGuidance(point, state.geometry, OFF_ROUTE_THRESHOLD_M);
   } else {
-    $("off-route").classList.add("hidden");
+    nav.offRoute = null;
   }
+  renderOffRoute();
   updateNextTurn();
   updateNavDisplay();
+}
+
+// ---- Off-route rejoin guidance + reroute (v35) ----
+// The arrow/distance/marker are computed on-device from the saved route
+// geometry, so they work offline. Only rerouting (asking OSRM for a new
+// road route from here) needs a connection; offline the button is
+// disabled and the panel says so instead of failing silently.
+function renderOffRoute() {
+  const panel = $("off-route");
+  const g = nav.running && nav.mode === "route" ? nav.offRoute : null;
+  if (!g) {
+    panel.classList.add("hidden");
+    rejoinLine.setLatLngs([]);
+    rejoinMarker.remove();
+    return;
+  }
+  panel.classList.remove("hidden");
+  const heading = isHeadingUpActive() ? nav.displayHeadingDeg : null;
+  $("off-route-arrow").style.transform =
+    `rotate(${relativeBearingDeg(g.bearingDeg, heading)}deg)`;
+  $("off-route-text").textContent =
+    `ルートから約${Math.round(g.distanceM)}m離れています。` +
+    `復帰地点まで直線約${formatDistance(g.distanceM)}（${compassLabel(g.bearingDeg)}方向）`;
+  const online = navigator.onLine !== false;
+  $("off-route-note").textContent = online
+    ? "矢印の方向へ戻るか、現在地から目的地まで再検索できます（再検索は通信します）。"
+    : "オフライン中です。再検索はできませんが、矢印と赤い輪の復帰地点へ戻ればルートに合流できます。";
+  const btn = $("reroute-btn");
+  btn.disabled = !online;
+  btn.textContent = online
+    ? "現在地から再検索（オンライン時のみ）"
+    : "再検索はオフラインではできません";
+  if (nav.lastRawPoint) {
+    rejoinLine.setLatLngs([[nav.lastRawPoint.lat, nav.lastRawPoint.lon],
+                           [g.rejoinPoint.lat, g.rejoinPoint.lon]]);
+  }
+  rejoinMarker.setLatLng([g.rejoinPoint.lat, g.rejoinPoint.lon]);
+  if (!map.hasLayer(rejoinMarker)) rejoinMarker.addTo(map);
+}
+window.addEventListener("online", renderOffRoute);
+window.addEventListener("offline", renderOffRoute);
+
+async function rerouteFromHere() {
+  if (!nav.running || nav.mode !== "route" || !nav.lastRawPoint) return;
+  if (navigator.onLine === false) {
+    toast("オフライン中は再検索できません。矢印の方向の復帰地点へ戻ってください", 5500);
+    renderOffRoute();
+    return;
+  }
+  const here = { lat: nav.lastRawPoint.lat, lon: nav.lastRawPoint.lon, name: "現在地" };
+  // Keep waypoints still ahead on the route (plus always the goal), so a
+  // loop route does not collapse to a straight dash home.
+  const progress = nav.offRoute?.progressM ?? nav.progressM;
+  const ahead = state.waypoints.filter((w, i) =>
+    i === state.waypoints.length - 1 ||
+    nearestOnPath(w, state.geometry).progress > progress + 100);
+  snapshot();
+  const prevWaypoints = state.waypoints;
+  const prevGeometry = state.geometry;
+  const prevProgress = nav.progressM;
+  state.waypoints = [here, ...ahead];
+  state.editingRouteId = null;
+  state.editingRouteName = "";
+  renderWaypoints();
+  nav.progressM = 0;
+  nav.offRoute = null;
+  renderOffRoute();
+  toast("現在地から再検索しています…");
+  await doCalc();
+  if (state.geometry !== prevGeometry && state.geometry.length > 1) {
+    toast("新しいルートに切り替えました");
+  } else {
+    // Reroute failed (e.g. connection dropped): keep the old route and
+    // its offline rejoin guidance instead of a half-switched state.
+    state.waypoints = prevWaypoints;
+    nav.progressM = prevProgress;
+    renderWaypoints();
+    toast("再検索できませんでした。元のルートへの復帰案内を使えます", 5500);
+  }
 }
 
 async function requestWakeLock() {
@@ -2570,7 +2661,8 @@ function setRecordingUi(running) {
   $("nav-finish").classList.toggle("hidden", !running);
   if (!running) {
     $("next-turn").classList.add("hidden");
-    $("off-route").classList.add("hidden");
+    nav.offRoute = null;
+    renderOffRoute();
   }
 }
 
@@ -2667,6 +2759,7 @@ $("free-start").addEventListener("click", () => startRecording("free"));
 $("nav-start").addEventListener("click", () => startRecording("route"));
 
 $("nav-pause").addEventListener("click", () => {
+$("reroute-btn").addEventListener("click", rerouteFromHere);
   if (!nav.running) return;
   nav.manualPaused = !nav.manualPaused;
   nav.pauseDetector.reset();

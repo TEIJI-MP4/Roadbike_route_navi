@@ -290,13 +290,47 @@ export function nearestOnPath(point, path) {
     t = Math.max(0, Math.min(1, t));
     const cx = ax + dx * t, cy = ay + dy * t;
     const d = Math.hypot(px - cx, py - cy);
-    if (d < best.distance) best = { distance: d, progress: acc + segLen * t, index: i - 1 };
+    if (d < best.distance) best = {
+      distance: d, progress: acc + segLen * t, index: i - 1,
+      point: { lat: path[i - 1].lat + (path[i].lat - path[i - 1].lat) * t,
+               lon: path[i - 1].lon + (path[i].lon - path[i - 1].lon) * t },
+    };
     acc += segLen;
   }
   if (path.length === 1) {
-    best = { distance: haversine(point, path[0]), progress: 0, index: 0 };
+    best = { distance: haversine(point, path[0]), progress: 0, index: 0,
+             point: { lat: path[0].lat, lon: path[0].lon } };
   }
   return best;
+}
+
+// Off-route rejoin guidance (v35): everything here is computed from the
+// already-downloaded route geometry and the GPS fix, so it works fully
+// offline. Rerouting (a new road route) needs the network; pointing back
+// to the nearest point on the existing route does not.
+// Returns null while within thresholdM of the route, otherwise
+// {distanceM, bearingDeg, rejoinPoint, progressM} where bearingDeg is
+// the true-north bearing from the rider to the nearest route point.
+export const OFF_ROUTE_THRESHOLD_M = 60;
+export function offRouteGuidance(point, geometry, thresholdM = OFF_ROUTE_THRESHOLD_M) {
+  if (!point || !geometry || geometry.length < 2) return null;
+  const near = nearestOnPath(point, geometry);
+  if (!near.point || near.distance <= thresholdM) return null;
+  return {
+    distanceM: near.distance,
+    bearingDeg: bearing(point, near.point),
+    rejoinPoint: near.point,
+    progressM: near.progress,
+  };
+}
+
+// Screen-space arrow rotation for the rejoin guidance: 0 = straight up
+// on screen. In heading-up the map is rotated by -heading, so the arrow
+// (drawn outside the rotating map) turns by bearing - heading; north-up
+// (headingDeg null) it is just the true bearing.
+export function relativeBearingDeg(targetBearingDeg, headingDeg) {
+  const rel = headingDeg == null ? targetBearingDeg : targetBearingDeg - headingDeg;
+  return ((rel % 360) + 360) % 360;
 }
 
 // Ray-casting point-in-polygon; polygon is [{lat, lon}, ...] (open or

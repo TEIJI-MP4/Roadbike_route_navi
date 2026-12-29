@@ -13,13 +13,13 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="css/styles.css?v=34">
+<link rel="stylesheet" href="css/styles.css?v=35">
 </head>
 <body>
 <header class="app-header">
   <h1>ロードバイク ルート・ナビ</h1>
   <span class="area-badge">岐阜県・愛知県</span>
-  <span class="version-badge" title="アプリのバージョン">v34</span>
+  <span class="version-badge" title="アプリのバージョン">v35</span>
   <span id="net-indicator" class="net-indicator" title="このセッションの通信量の目安">通信 0 KB</span>
 </header>
 
@@ -244,12 +244,19 @@
       <div class="nav-cell"><span class="stat-label">停止時間</span><span id="nav-stopped" class="nav-value">00:00</span></div>
     </div>
     <p id="nav-status" class="nav-status">記録・ナビ未開始</p>
-    <p id="off-route" class="off-route hidden"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 2.8 20h18.4L12 4z"/><path d="M12 10v4.5"/><circle cx="12" cy="17.2" r=".4" fill="currentColor"/></svg> ルートから離れています</p>
+    <div id="off-route" class="off-route hidden" role="alert">
+      <div class="off-route-main">
+        <span id="off-route-arrow" class="off-route-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21V4"/><path d="M5.5 10.5 12 4l6.5 6.5"/></svg></span>
+        <span id="off-route-text">ルートから離れています</span>
+      </div>
+      <p id="off-route-note" class="off-route-note"></p>
+      <button id="reroute-btn" class="btn">現在地から再検索（オンライン時のみ）</button>
+    </div>
     <div class="toolbar center">
       <button id="nav-pause" class="btn big hidden">一時停止</button>
       <button id="nav-finish" class="btn danger big hidden">終了して保存</button>
     </div>
-    <p class="note">「記録開始」はルートがなくても使え、走った軌跡・距離・走行／経過／停止時間・平均／最高速度・獲得標高を履歴へ保存します。「ナビ開始」は計算済みルートの案内付きです。記録中は進行方向が画面の上になるヘディングアップ表示が初期設定で、現在地は画面の下寄りに矢印で出て、地図は速度に合わせて自動で拡大・縮小します（左のコンパスボタンで北が上の表示に切替、＋／－で手動ズーム、「自動」で自動ズームに戻ります）。記録は自動では止まらず、停止時間は別に数えます。手動で一時停止したまま走り出すと自動で再開します。斜度は直近約50mのGPS標高の変化から計算する目安で、上りが＋・下りが−です（停止中やデータ不足のときは「--%」）。GPSが跳んだときの異常な速度・距離は自動で除きます。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
+    <p class="note">「記録開始」はルートがなくても使え、走った軌跡・距離・走行／経過／停止時間・平均／最高速度・獲得標高を履歴へ保存します。「ナビ開始」は計算済みルートの案内付きです。記録中は進行方向が画面の上になるヘディングアップ表示が初期設定で、現在地は画面の下寄りに矢印で出て、地図は速度に合わせて自動で拡大・縮小します（左のコンパスボタンで北が上の表示に切替、＋／－で手動ズーム、「自動」で自動ズームに戻ります）。記録は自動では止まらず、停止時間は別に数えます。手動で一時停止したまま走り出すと自動で再開します。斜度は直近約50mのGPS標高の変化から計算する目安で、上りが＋・下りが−です（停止中やデータ不足のときは「--%」）。GPSが跳んだときの異常な速度・距離は自動で除きます。ルートから60m以上離れると、復帰地点への方向矢印と直線距離を通信なしで表示します（新しい道順の再検索だけはオンライン時のみ）。計測は端末内だけで行い、走行中に通信しません。ブラウザ版は画面をロックしたり他のアプリに切り替えたりするとGPS記録が止まることがあります。走行中の画面操作はやめて、安全な場所で止まってから操作してください。</p>
   </section>
 
   <!-- ===== History ===== -->
@@ -310,7 +317,7 @@
       <div><span class="stat-label">このセッションの通信目安</span><span id="session-data" class="stat-value">0 KB</span></div>
       <div><span class="stat-label">キャッシュ再利用</span><span id="cache-hits" class="stat-value">0 回</span></div>
       <div><span class="stat-label">端末内の保存容量目安</span><span id="storage-usage" class="stat-value">--</span></div>
-      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v34</span></div>
+      <div><span class="stat-label">アプリのバージョン</span><span class="stat-value">v35</span></div>
     </div>
     <div class="toolbar">
       <button id="clear-cache-btn" class="btn">取得キャッシュを消す</button>
@@ -419,6 +426,6 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.24.0/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
-<script type="module" src="js/app.js?v=34"></script>
+<script type="module" src="js/app.js?v=35"></script>
 </body>
 </html>
