@@ -14,10 +14,10 @@ import {
   modernizeMapStyle, basemapChoiceFor, glBasemapErrorIsFatal,
   gradientProfile, liveGradientPct, formatGradientPct, gradientColor,
   offRouteGuidance, relativeBearingDeg, OFF_ROUTE_THRESHOLD_M,
-} from "./core.js?v=35";
-import { db, newId, getSetting, setSetting } from "./db.js?v=35";
-import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=35";
-import { createSyncManager } from "./sync.js?v=35";
+} from "./core.js?v=36";
+import { db, newId, getSetting, setSetting } from "./db.js?v=36";
+import { searchPlaces, snapCandidates, routeWaypoints, fetchPois, fetchPoisInBounds, fetchAccessWays, fetchElevation, streetViewUrl, netStats } from "./api.js?v=36";
+import { createSyncManager } from "./sync.js?v=36";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -2426,11 +2426,12 @@ function onPosition(pos) {
     currentMarker.setLatLng([point.lat, point.lon]);
   }
 
-  // Heading for the heading-up map (v31): while navigating, align to
-  // the route ~40m ahead so the road itself runs up the screen, even
-  // at a standstill. Off-route (or free ride) falls back to actual
-  // movement, then GPS heading; below 5km/h neither is trusted and the
-  // last believable heading is held instead of a stale GPS fix.
+  // Heading for the heading-up map (v36): while moving, the actual
+  // direction of travel (position change, then GPS heading) always
+  // wins -- even on a different road or against the route -- so the
+  // direction of travel points up the screen. Route direction is
+  // only the initial value before any real heading is known; below
+  // 5km/h the last real heading is held instead of a stale GPS fix.
   const gpsSpeedKmh = typeof pos.coords.speed === "number" && pos.coords.speed >= 0
     ? pos.coords.speed * 3.6 : null;
   const derivedKmh = prevRaw && now > prevRaw.t
@@ -2456,7 +2457,10 @@ function onPosition(pos) {
     });
     if (chosen && chosen.source !== "held") {
       nav.displayHeadingDeg = nav.headingSmoother.update(
-        chosen.headingDeg, rawSpeedKmh, { force: chosen.source === "route" });
+        chosen.headingDeg, rawSpeedKmh, {
+          force: chosen.source === "route",
+          responsive: chosen.source === "movement" || chosen.source === "gps",
+        });
       // The 方位 readout shows the same heading the map is aligned to.
       nav.headingDeg = nav.displayHeadingDeg;
     }

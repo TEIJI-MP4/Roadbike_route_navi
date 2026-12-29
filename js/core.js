@@ -789,7 +789,7 @@ export class HeadingSmoother {
     this.headingDeg = normalizeHeading(headingDeg);
     return this.headingDeg;
   }
-  update(headingDeg, speedKmh, { force = false } = {}) {
+  update(headingDeg, speedKmh, { force = false, responsive = false } = {}) {
     const target = normalizeHeading(headingDeg);
     if (target === null) return this.headingDeg;
     if (this.headingDeg === null) {
@@ -803,8 +803,13 @@ export class HeadingSmoother {
     if (!force && !(speedKmh >= this.minSpeedKmh)) return this.headingDeg; // hold while stopped/slow
     const diff = headingDeltaDeg(this.headingDeg, target);
     if (Math.abs(diff) < this.deadbandDeg) return this.headingDeg;
-    const step = Math.max(-this.maxStepDeg,
-      Math.min(this.maxStepDeg, diff * this.alpha));
+    // Responsive (v36): while actually moving, the map must track the
+    // real direction of travel closely -- even reversing against the
+    // route -- so large turns converge in a couple of updates instead
+    // of sweeping slowly. Small corrections keep the gentle smoothing.
+    const alpha = responsive && Math.abs(diff) > 45 ? 0.75 : this.alpha;
+    const cap = responsive && Math.abs(diff) > 45 ? 120 : this.maxStepDeg;
+    const step = Math.max(-cap, Math.min(cap, diff * alpha));
     this.headingDeg = normalizeHeading(this.headingDeg + step);
     return this.headingDeg;
   }
@@ -818,11 +823,11 @@ export function mapRotationForHeading(headingDeg) {
   return heading === null || heading === 0 ? 0 : -heading;
 }
 
-// Heading of the route itself a little ahead of the rider (v31). While
-// navigating, this is what the map should align to: the blue route line
-// then runs up the screen even at a standstill, where GPS heading is
-// meaningless. Returns null when there is no usable route or the rider
-// is farther than maxOffRouteM from it (caller falls back to movement).
+// Heading of the route itself a little ahead of the rider. Since v36
+// this is only the initial heading before the rider's real direction
+// of travel is known; while moving, actual movement always wins.
+// Returns null when there is no usable route or the rider is farther
+// than maxOffRouteM from it.
 export function routeAheadHeading(point, geometry, { lookaheadM = 40, maxOffRouteM = 60 } = {}) {
   if (!point || !geometry || geometry.length < 2) return null;
   const near = nearestOnPath(point, geometry);
@@ -850,24 +855,31 @@ export function routeAheadHeading(point, geometry, { lookaheadM = 40, maxOffRout
   };
 }
 
-// Which heading the heading-up map should use (v31). Route direction
-// wins while navigating; otherwise actual movement (position change)
-// beats raw GPS heading, and below minSpeedKmh neither is trusted, so
-// the last believable heading is held (null before the first one).
+// Which heading the heading-up map should use (v36). The rider's
+// actual direction of travel always wins while moving: position-change
+// movement first, then GPS heading, even when riding a different road
+// or against the route -- the direction of travel must point up the
+// screen. Route direction is only an initial value before any real
+// heading is known (start of a ride, standstill). Below minSpeedKmh
+// GPS/movement headings are not trusted and the last real heading is
+// held.
 export function chooseNavHeading({
   routeHeadingDeg = null, movementHeadingDeg = null, gpsHeadingDeg = null,
   speedKmh = 0, lastHeadingDeg = null, minSpeedKmh = 5,
 } = {}) {
-  const route = normalizeHeading(routeHeadingDeg);
-  if (route !== null) return { headingDeg: route, source: "route" };
+  const last = normalizeHeading(lastHeadingDeg);
   if (speedKmh >= minSpeedKmh) {
     const movement = normalizeHeading(movementHeadingDeg);
     if (movement !== null) return { headingDeg: movement, source: "movement" };
     const gps = normalizeHeading(gpsHeadingDeg);
     if (gps !== null) return { headingDeg: gps, source: "gps" };
+    if (last !== null) return { headingDeg: last, source: "held" };
+  } else if (last !== null) {
+    return { headingDeg: last, source: "held" };
   }
-  const last = normalizeHeading(lastHeadingDeg);
-  return last === null ? null : { headingDeg: last, source: "held" };
+  const route = normalizeHeading(routeHeadingDeg);
+  if (route !== null) return { headingDeg: route, source: "route" };
+  return null;
 }
 
 // Cumulative (unwrapped) angle nearest to the previous one, so a CSS
